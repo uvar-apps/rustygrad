@@ -88,6 +88,10 @@ fn external_memory_interoperability() -> Result<()> {
 
 #[test]
 fn register_host_and_release() -> Result<()> {
+    check_host_registration(false)
+}
+
+fn check_host_registration(twice: bool) -> Result<()> {
     #[repr(align(4096))]
     struct Page([u8; 4096]);
     let target = Target::default();
@@ -96,8 +100,10 @@ fn register_host_and_release() -> Result<()> {
     // SAFETY: the aligned page is initialized, retained and only accessed
     // through CUDA until both registrations have been released.
     let buf = unsafe { CudaBuffer::register_host(target, p, 4096, page.clone())? };
-    let second = unsafe { CudaBuffer::register_host(target, p, 4096, Rc::new(buf.clone()))? };
-    drop(second);
+    if twice {
+        let second = unsafe { CudaBuffer::register_host(target, p, 4096, Rc::new(buf.clone()))? };
+        drop(second);
+    }
     let x = Tensor::from_cuda_buffer(buf.view(0, 4)?, [4], DType::U8)?;
     assert_eq!(x.float().to_vec()?, [5.; 4]);
     buf.view(0, 4)?.write(&[6, 7, 8, 9])?;
@@ -179,8 +185,6 @@ fn cuda_compilers_and_native_3d_launch() -> Result<()> {
         }
         let x = Tensor::from([1., -2., 3.]).to(t.device());
         assert_eq!(x.square().sum().item()?, 14.);
-        assert!(t.load_ptx(&ptx, "other").is_err());
-        assert!(t.compile_cuda("broken program").is_err());
     }
     Ok(())
 }
@@ -343,6 +347,58 @@ fn compiler_controls_and_launch_search() -> Result<()> {
             assert_eq!(
                 Tensor::schedule_linear(&[&reduced])?.kernel_count(),
                 if split { 2 } else { 1 }
+            );
+        }
+    }
+    Ok(())
+}
+
+// Keep expected driver errors separate so memcheck can report unexpected
+// API failures in the rest of the suite with its default settings.
+#[test]
+fn intentional_cuda_api_errors() -> Result<()> {
+    check_host_registration(true)?;
+    for renderer in [cuda::Renderer::Nvrtc, cuda::Renderer::Nvcc] {
+        let t = Target {
+            ordinal: 0,
+            renderer,
+        };
+        let ptx = t.compile_cuda(r#"extern "C" __global__ void exists() {}"#)?;
+        assert!(t.load_ptx(&ptx, "other").is_err());
+        assert!(t.compile_cuda("broken program").is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_rounding_and_saturation() -> Result<()> {
+    use DType::*;
+    let mut values = vec![
+        0f32,
+        -0.,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        f32::MAX,
+        -f32::MAX,
+    ];
+    for exponent in -140..=127 {
+        for i in 0..33 {
+            let v = 2f32.powi(exponent) * (1. + i as f32 / 32.);
+            values.extend([v, v.next_up(), v.next_down(), -v]);
+        }
+    }
+    let x = Tensor::from_slice(&values, [values.len()]);
+    let dev = "CUDA:PTX".parse::<Target>()?.device();
+    for dt in [BF16, Fp8E4M3, Fp8E5M2, Fp8E4M3Fnuz, Fp8E5M2Fnuz] {
+        let expected = x.cast(dt).to_bytes()?;
+        let actual = x.to(dev).cast(dt).to_bytes()?;
+        if let Some(i) = expected.iter().zip(&actual).position(|(a, b)| a != b) {
+            panic!(
+                "{dt:?} at {} got {} expected {}",
+                values[i / dt.itemsize()],
+                actual[i],
+                expected[i]
             );
         }
     }

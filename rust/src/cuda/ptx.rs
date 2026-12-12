@@ -1,5 +1,6 @@
 //! Direct PTX lowering for the scalar instruction stream. Return None
 //! before compilation if the graph needs a CUDA C helper or wider indexing.
+mod compact;
 use crate::{
     Binary,
     DType::{self, *},
@@ -9,16 +10,15 @@ use crate::{
 };
 use std::fmt::Write;
 
-fn ty(d: DType) -> Option<&'static str> {
-    Some(match d {
+fn ty(d: DType) -> &'static str {
+    match d {
         Bool | U8 | U16 | U32 => "u32",
         I8 | I16 | I32 => "s32",
         U64 => "u64",
         I64 => "s64",
-        F16 | F32 => "f32",
+        F16 | F32 | BF16 | Fp8E4M3 | Fp8E5M2 | Fp8E4M3Fnuz | Fp8E5M2Fnuz => "f32",
         F64 => "f64",
-        _ => return None,
-    })
+    }
 }
 fn bits(d: DType) -> usize {
     d.itemsize().max(4) * 8
@@ -39,8 +39,36 @@ fn literal(d: DType, c: Scalar) -> String {
     }
 }
 
+fn threefry(out: &str, counter: &str, key: &str) -> String {
+    let mut code = format!(
+        "{{ .reg .b32 x,y,k0,k1,k2;
+        mov.b64 {{x,y}},{counter}; mov.b64 {{k2,k0}},{key};
+        xor.b32 k1,k2,k0; xor.b32 k1,k1,0x1bd11bda;
+        add.u32 x,x,k2; add.u32 y,y,k0;"
+    );
+    for r in 0..5 {
+        for rot in [[13, 15, 26, 6], [17, 29, 16, 24]][r % 2] {
+            writeln!(
+                code,
+                "add.u32 x,x,y; shf.l.wrap.b32 y,y,y,{rot}; xor.b32 y,y,x;"
+            )
+            .unwrap();
+        }
+        writeln!(
+            code,
+            "add.u32 x,x,k{}; add.u32 y,y,k{}; add.u32 y,y,{};",
+            r % 3,
+            (r + 1) % 3,
+            r + 1
+        )
+        .unwrap();
+    }
+    write!(code, "mov.b64 {out},{{x,y}}; }}").unwrap();
+    code
+}
+
 fn binary(op: Binary, d: DType, out: &str, x: &str, y: &str) -> Option<String> {
-    let t = ty(d)?;
+    let t = ty(d);
     let b = bits(d);
     let inst = match op {
         Binary::Add if d == Bool => "or.b32".into(),
@@ -68,8 +96,29 @@ fn binary(op: Binary, d: DType, out: &str, x: &str, y: &str) -> Option<String> {
                 "setp.eq.{t} %pred,{y},0; @!%pred {instr}.{t} {out},{x},{y}; @%pred mov.b{b} {out},{default};"
             ));
         }
-        Binary::Shl if b == 32 => "shl.b32".into(),
-        Binary::Shr if b == 32 && d.is_unsigned() => "shr.u32".into(),
+        Binary::Threefry => return Some(threefry(out, x, y)),
+        Binary::Shl | Binary::Shr if d.is_int() => {
+            let inst = if op == Binary::Shl {
+                format!("shl.b{b}")
+            } else {
+                format!("shr.{t}")
+            };
+            let mut code = String::from("{ .reg .u32 shift;");
+            if b == 64 {
+                write!(
+                    code,
+                    "cvt.u32.u64 shift,{y}; setp.ge.u64 %pred,{y},64; @%pred mov.u32 shift,64;"
+                )
+                .unwrap();
+            } else {
+                write!(code, "mov.b32 shift,{y};").unwrap();
+            }
+            if op == Binary::Shr && !d.is_unsigned() {
+                write!(code, "setp.lt.{t} %pred,{y},0; @%pred mov.u32 shift,0;").unwrap();
+            }
+            write!(code, "{inst} {out},{x},shift; }}").unwrap();
+            return Some(code);
+        }
         _ => return None,
     };
     Some(format!("{inst} {out},{x},{y};"))
@@ -78,17 +127,18 @@ fn binary(op: Binary, d: DType, out: &str, x: &str, y: &str) -> Option<String> {
 fn round(d: DType, v: &str) -> String {
     match d {
         F16 => format!("cvt.rn.f16.f32 %half,{v}; cvt.f32.f16 {v},%half;"),
-        I8 | U8 | I16 | U16 => format!("cvt.{}.{} {v},{v};", memory(d), ty(d).unwrap()),
+        d if d.compact().is_some() => format!("{} {}", compact::pack(d, v), compact::unpack(d, v)),
+        I8 | U8 | I16 | U16 => format!("cvt.{}.{} {v},{v};", memory(d), ty(d)),
         _ => String::new(),
     }
 }
 
 fn cast(d: DType, from: DType, out: &str, x: &str) -> Option<String> {
-    let (a, b) = (ty(d)?, ty(from)?);
+    let (a, b) = (ty(d), ty(from));
     if d == Bool {
         let zero = match from {
             F64 => "0d0000000000000000",
-            F16 | F32 => "0f00000000",
+            d if d.is_float() => "0f00000000",
             _ => "0",
         };
         let cmp = if from.is_float() { "neu" } else { "ne" };
@@ -112,7 +162,7 @@ fn cast(d: DType, from: DType, out: &str, x: &str) -> Option<String> {
 
 fn expression(k: &Kernel, i: usize) -> Option<String> {
     let (d, op) = k.code[i];
-    let t = ty(d)?;
+    let t = ty(d);
     let b = bits(d);
     let v = format!("%v{i}");
     let mut src = match op {
@@ -124,6 +174,12 @@ fn expression(k: &Kernel, i: usize) -> Option<String> {
             );
             return Some(if d == F16 {
                 format!("{base} ld.global.b16 %half,[%addr]; cvt.f32.f16 {v},%half;")
+            } else if d.compact().is_some() {
+                format!(
+                    "{base} ld.global.{} {v},[%addr]; {}",
+                    memory(d),
+                    compact::unpack(d, &v)
+                )
             } else {
                 format!("{base} ld.global.{} {v},[%addr];", memory(d))
             });
@@ -164,7 +220,6 @@ pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize, threads: u32) ->
         return None;
     }
     let d = k.dtype;
-    ty(d)?;
     let b = bits(d);
     let mut src =
         String::from(".version VERSION\n.target TARGET\n.address_size 64\n.visible .entry run(");
@@ -289,6 +344,9 @@ pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize, threads: u32) ->
     if d == F16 {
         src.push_str("cvt.rn.f16.f32 %half,%acc; st.global.b16 [%addr],%half;\n");
     } else {
+        if d.compact().is_some() {
+            writeln!(src, "{}", compact::pack(d, "%acc")).unwrap();
+        }
         writeln!(src, "st.global.u{} [%addr],%acc;", d.itemsize() * 8).unwrap();
     }
     src.push_str("ret;\n}\n");
