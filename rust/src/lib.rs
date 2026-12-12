@@ -91,3 +91,20 @@ impl Device {
         }
     }
 }
+
+pub mod profile;
+
+impl Device {
+    /// Wait for pending kernels on the device queue.
+    pub fn synchronize(self) -> Result<()> {
+        match self {
+            #[cfg(feature = "cuda")]
+            Self::Cuda => Ok(crate::cuda::stream()?.synchronize()?),
+            #[cfg(feature = "opencl")]
+            Self::Cl => crate::opencl::synchronize(),
+            #[cfg(feature = "webgpu")]
+            Self::WebGpu => crate::webgpu::synchronize(),
+            Self::Cpu | Self::Npy | Self::Disk | Self::Null => Ok(()),
+        }
+    }
+}

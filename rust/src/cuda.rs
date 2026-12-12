@@ -15,7 +15,7 @@ use crate::{Result, Tensor};
 
 use crate::cstyle::{CUDA, THREADS, render};
 
-fn stream() -> Result<&'static Arc<CudaStream>> {
+pub(crate) fn stream() -> Result<&'static Arc<CudaStream>> {
     static STREAM: OnceLock<std::result::Result<Arc<CudaStream>, DriverError>> = OnceLock::new();
     let stream = STREAM
         .get_or_init(|| CudaContext::new(0).map(|ctx| ctx.default_stream()))

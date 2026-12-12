@@ -260,3 +260,11 @@ impl Program {
         Ok(output)
     }
 }
+
+pub(crate) fn synchronize() -> Result<()> {
+    runtime()?.device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(60)),
+    })?;
+    Ok(())
+}

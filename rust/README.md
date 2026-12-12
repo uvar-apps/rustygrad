@@ -29,6 +29,17 @@ Set `DEBUG=4` to print CUDA C or WGSL when a kernel is compiled. The compiler qu
 
 On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and emits [16 by 8 by 8 Tensor Core operations](src/cuda/mma.cu) with float32 accumulation. The row count must be divisible by 16 and the column and contraction lengths by 8. Use `x.matmul_dtype(&w, DType::F32)` to keep the result in float32. The default returns the promoted input type. Set `TC=0` before compilation to use scalar kernels. The two paths can round products differently.
 
+## Profile a compiled graph
+
+`profile::capture(|| ...)` returns the result and a [kernel profile](src/profile.rs). Add `profile::marker("name")` inside the closure to mark a step. CUDA uses timed stream events. CPU, OpenCL and WebGPU use elapsed host time with device synchronization. Profiling adds synchronization and changes the observed overlap between launches. `Device::synchronize()` is also available outside profiling.
+
+The benchmark warms the compiled graph, checks its first result against a host dot product and times a square half-precision product with float32 accumulation. An optional output prefix writes a Chrome trace and a binary timeline. The latter can be read by `tinygrad.viz.cli.decode_profile`.
+
+```sh
+DEV=CUDA cargo run --release --features cuda --example bench_matmul -- 1024 21 target/matmul
+TC=0 DEV=CUDA cargo run --release --features cuda --example bench_matmul -- 1024 21 target/scalar
+```
+
 ## Train on MNIST
 
 The [Rust example](examples/beautiful_mnist.rs) follows [beautiful_mnist.py](../examples/beautiful_mnist.py) with four convolutions, two batch normalization and pooling stages, and a linear classifier. It uses Adam, a fixed seed of 42, and scales pixels to [0, 1]. It samples on the host and uploads one batch at a time. Training uses lazy graphs, and evaluation caches a compiled graph per batch shape, including the final partial batch.

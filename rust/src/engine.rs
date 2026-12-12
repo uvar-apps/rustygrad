@@ -242,7 +242,13 @@ impl Lowering {
     }
 }
 
-pub(crate) enum Program {
+pub(crate) struct Program {
+    executable: Executable,
+    label: &'static str,
+    device: Device,
+}
+
+enum Executable {
     Cpu(Kernel),
     #[cfg(feature = "clang")]
     Clang(crate::clang::Program),
@@ -294,30 +300,49 @@ impl Plan {
     }
 
     pub fn compile(self) -> Result<Program> {
-        Ok(match self {
+        let (label, device) = match &self {
+            Self::Scalar(k, d, _) => (
+                match k.reduce {
+                    Some(Reduce::Sum) => "reduce_sum",
+                    Some(Reduce::Max) => "reduce_max",
+                    Some(Reduce::Prod) => "reduce_prod",
+                    None => "elementwise",
+                },
+                *d,
+            ),
             #[cfg(feature = "cuda")]
-            Self::Mma(mma) => Program::Cuda(mma.compile()?),
+            Self::Mma(_) => ("mma_m16n8k8", Device::Cuda),
+            Self::Custom(t) => ("custom", t.device()),
+            Self::Disk(_) => ("disk_range", Device::Disk),
+        };
+        let executable = match self {
+            #[cfg(feature = "cuda")]
+            Self::Mma(mma) => Executable::Cuda(mma.compile()?),
             Self::Disk(t) => {
                 let (start, len) = crate::storage::disk_range(&t)?;
-                Program::DiskRange(start, len)
+                Executable::DiskRange(start, len)
             }
             Self::Custom(t) => {
                 let Op::Custom(kernel) = &t.0.op else {
                     unreachable!()
                 };
                 match t.device() {
-                    Device::Null => Program::Null,
+                    Device::Null => Executable::Null,
                     Device::Disk => unreachable!(),
-                    Device::Cpu | Device::Npy => Program::Custom(kernel.clone(), t.nbytes()),
+                    Device::Cpu | Device::Npy => Executable::Custom(kernel.clone(), t.nbytes()),
                     #[cfg(feature = "webgpu")]
                     Device::WebGpu => {
                         let (src, threads) = kernel.webgpu(&t.0.src, &t)?;
-                        Program::WebGpu(crate::webgpu::Program::custom(src, threads, t.nbytes())?)
+                        Executable::WebGpu(crate::webgpu::Program::custom(
+                            src,
+                            threads,
+                            t.nbytes(),
+                        )?)
                     }
                     #[cfg(feature = "opencl")]
                     Device::Cl => {
                         let (src, threads) = kernel.opencl(&t.0.src, &t)?;
-                        Program::Cl(crate::opencl::Program::compile(
+                        Executable::Cl(crate::opencl::Program::compile(
                             src,
                             threads,
                             128,
@@ -327,25 +352,32 @@ impl Plan {
                     #[cfg(feature = "cuda")]
                     Device::Cuda => {
                         let (src, threads) = kernel.cuda(&t.0.src, &t)?;
-                        Program::Cuda(crate::cuda::Program::custom(src, threads, t.nbytes())?)
+                        Executable::Cuda(crate::cuda::Program::custom(src, threads, t.nbytes())?)
                     }
                 }
             }
             Self::Scalar(kernel, device, _inputs) => match device {
-                Device::Null => Program::Null,
+                Device::Null => Executable::Null,
                 Device::Disk => unreachable!(),
                 #[cfg(feature = "clang")]
                 Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
-                    Program::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
+                    Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
                 }
-                Device::Cpu | Device::Npy => Program::Cpu(kernel),
+                Device::Cpu | Device::Npy => Executable::Cpu(kernel),
                 #[cfg(feature = "webgpu")]
-                Device::WebGpu => Program::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?),
+                Device::WebGpu => {
+                    Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
+                }
                 #[cfg(feature = "opencl")]
-                Device::Cl => Program::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
+                Device::Cl => Executable::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
                 #[cfg(feature = "cuda")]
-                Device::Cuda => Program::Cuda(crate::cuda::Program::new(&kernel, &_inputs)?),
+                Device::Cuda => Executable::Cuda(crate::cuda::Program::new(&kernel, &_inputs)?),
             },
+        };
+        Ok(Program {
+            executable,
+            label,
+            device,
         })
     }
 }
@@ -357,6 +389,26 @@ impl Program {
         Ok((plan.compile()?, inputs))
     }
 
+    pub fn storage(&self) -> Option<(Device, usize)> {
+        self.executable.storage()
+    }
+
+    pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
+        self.run_into(inputs, None)
+    }
+
+    pub fn run_into(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<Rc<Buffer>> {
+        if !crate::profile::enabled() {
+            return self.executable.run_into(inputs, reuse);
+        }
+        let bytes = self.storage().map_or(0, |(_, n)| n);
+        crate::profile::measure(self.device, self.label, bytes, reuse.is_some(), || {
+            self.executable.run_into(inputs, reuse)
+        })
+    }
+}
+
+impl Executable {
     pub fn storage(&self) -> Option<(Device, usize)> {
         Some(match self {
             Self::Null | Self::DiskRange(..) => return None,
@@ -376,11 +428,7 @@ impl Program {
         })
     }
 
-    pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
-        self.run_into(inputs, None)
-    }
-
-    pub fn run_into(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<Rc<Buffer>> {
+    fn run_into(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<Rc<Buffer>> {
         // A CPU copy to NPY may still share the underlying byte vector.
         fn cpu(reuse: Option<Buffer>, size: usize) -> Vec<u8> {
             if let Some(Buffer::Cpu(data)) = reuse

@@ -192,3 +192,7 @@ impl Program {
         Ok(out)
     }
 }
+
+pub(crate) fn synchronize() -> Result<()> {
+    Ok(runtime()?.queue.finish()?)
+}
