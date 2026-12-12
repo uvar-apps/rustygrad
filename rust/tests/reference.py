@@ -100,3 +100,15 @@ emit("nearest_exact", x.interpolate((4, 7), mode="nearest-exact"))
 pool, ids = x.max_pool2d((2, 2), stride=(1, 2), return_indices=True)
 emit("pool_ids", ids)
 emit("unpool", pool.max_unpool2d(ids, (2, 2), stride=(1, 2), output_size=(3, 5)))
+
+with Context(TRAINING=1):
+  for name, cls, opts in [('momentum',nn.optim.SGD,dict(momentum=0.6, nesterov=True, weight_decay=0.04)),
+                          ('lars',nn.optim.LARS,{}), ('muon',nn.optim.Muon,{}),
+                          ('adamw',nn.optim.AdamW,{}), ('lamb',nn.optim.LAMB,{})]:
+    p = Tensor([[0.7,-0.5],[0.,0.2],[1.,1.1]])
+    opt = cls([p],lr=0.03,**opts)
+    for i in range(3):
+      opt.zero_grad()
+      (p.sin() * p).sum().backward()
+      opt.step()
+      emit(name,p)

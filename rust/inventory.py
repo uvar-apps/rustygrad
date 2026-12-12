@@ -41,7 +41,7 @@ lines = ["# Port inventory", "", "Regenerate from the repository root with `pyth
          "compiler optimizations, device internals, graph scheduling, distributed execution, the visualizer, model code and examples.", ""]
 lines += report("Tensor", tensor, rust)
 lines += report("Neural network layers", public(nn), layers)
-lines += report("Optimizers", public(nn.optim), {n for n in public(nn.optim) if n.lower() in {s.lower() for s in layers}})
+lines += report("Optimizers", public(nn.optim), {n for n in public(nn.optim) if n.lower() in {s.lower() for s in rust_items("nn/optim")}})
 lines += report("State", public(nn.state), rust_items("nn/state"))
 lines += report("Datasets", public(nn.datasets), {s.lower() for s in rust_items("nn/datasets")})
 lines += report("Runtime modules", runtimes, {s.lower() for s in devices})

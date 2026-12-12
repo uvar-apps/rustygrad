@@ -210,6 +210,26 @@ fn compare(device: Device) -> Result<()> {
     let (pool, ids) = x.max_pool2d_with_indices([2, 2], [1, 2]);
     check("pool_ids", &ids)?;
     check("unpool", &pool.max_unpool2d(&ids, [3, 5]))?;
+    use rustygrad::nn::{AdamW, LAMB, LARS, Muon, Optimizer, Sgd};
+    let mut sgd = Sgd::new(0.03);
+    sgd.rule.momentum = 0.6;
+    sgd.rule.nesterov = true;
+    sgd.rule.weight_decay = 0.04;
+    let optimizers: [(&str, Box<dyn Optimizer>); 5] = [
+        ("momentum", Box::new(sgd)),
+        ("lars", Box::new(LARS::new(0.03))),
+        ("muon", Box::new(Muon::new(0.03))),
+        ("adamw", Box::new(AdamW::new(0.03))),
+        ("lamb", Box::new(LAMB::new(0.03))),
+    ];
+    for (name, mut opt) in optimizers {
+        let mut p = Tensor::from([[0.7, -0.5], [0., 0.2], [1., 1.1]]).to(device);
+        for _ in 0..3 {
+            let grads = (p.sin() * &p).sum().backward();
+            opt.update(&mut [&mut p], &grads)?;
+            check(name, &p)?;
+        }
+    }
     assert!(lines.next().is_none());
     Ok(())
 }

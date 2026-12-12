@@ -1,7 +1,7 @@
 //! Layers and optimizers. Parameters are ordinary tensors replaced at each step.
 pub mod datasets;
 mod layers;
-use crate::{Device, Generator, Gradients, Result, Tensor};
+use crate::{Device, Generator, Result, Tensor};
 pub use layers::*;
 
 pub struct Linear {
@@ -33,99 +33,8 @@ impl Linear {
     }
 }
 
-pub struct Sgd {
-    lr: f32,
-}
-
-impl Sgd {
-    pub fn new(lr: f32) -> Self {
-        assert!(lr >= 0.);
-        Self { lr }
-    }
-
-    pub fn step<'a>(
-        &self,
-        params: impl IntoIterator<Item = &'a mut Tensor>,
-        grads: &Gradients,
-    ) -> Result<()> {
-        let mut updates = Vec::new();
-        for p in params {
-            let g = grads.get(p).ok_or("missing parameter gradient")?;
-            let next = (&*p - self.lr * g).materialize()?;
-            updates.push((p, next));
-        }
-        for (p, next) in updates {
-            *p = next;
-        }
-        Ok(())
-    }
-}
-
-/// Adam with bias correction, using tinygrad's default betas and epsilon.
-pub struct Adam {
-    lr: f32,
-    powers: [f32; 2],
-    moments: std::collections::HashMap<usize, (Tensor, Tensor)>,
-}
-
-impl Adam {
-    pub fn new(lr: f32) -> Self {
-        assert!(lr >= 0.);
-        Self {
-            lr,
-            powers: [1.; 2],
-            moments: Default::default(),
-        }
-    }
-
-    pub fn step<'a>(
-        &mut self,
-        params: impl IntoIterator<Item = &'a mut Tensor>,
-        grads: &Gradients,
-    ) -> Result<()> {
-        let (b1, b2) = (0.9, 0.999);
-        let powers = [self.powers[0] * b1, self.powers[1] * b2];
-        let mut updates = Vec::new();
-        let mut moments = std::collections::HashMap::new();
-        // Keep changing values in buffers so CUDA reuses the same kernels.
-        let correction = Tensor::from([1. - powers[0], 1. - powers[1]]);
-        let mut params = params.into_iter().peekable();
-        let device = params.peek().ok_or("no parameters")?.device();
-        let correction = correction.to(device);
-        let c1 = correction.shrink(&[(0, 1)]).reshape([]);
-        let c2 = correction.shrink(&[(1, 2)]).reshape([]);
-        for p in params {
-            if p.device() != device {
-                return Err("Adam parameters must share a device".into());
-            }
-            let g = grads.get(p).ok_or("missing parameter gradient")?;
-            let (m, v) = if self.moments.is_empty() {
-                let zero = p.scalar(0.).expand(p.shape());
-                (zero.clone(), zero)
-            } else {
-                self.moments
-                    .get(&p.0.id)
-                    .ok_or("Adam parameter changed outside step")?
-                    .clone()
-            };
-            let m = (m * b1 + g * (1. - b1)).materialize()?;
-            let v = (v * b2 + g.square() * (1. - b2)).materialize()?;
-            let update = (&m / &c1) / ((&v / &c2).sqrt() + 1e-8);
-            let next = (&*p - self.lr * update).materialize()?;
-            moments.insert(next.0.id, (m, v));
-            updates.push((p, next));
-        }
-        if !self.moments.is_empty() && self.moments.len() != updates.len() {
-            return Err("Adam parameter set changed".into());
-        }
-        self.moments = moments;
-        self.powers = powers;
-        for (p, next) in updates {
-            *p = next;
-        }
-        Ok(())
-    }
-}
+pub mod optim;
+pub use optim::*;
 
 /// Convolution layers store weights as OI... for ordinary convolution and
 /// IO... for transposed convolution, with the second axis split by group.

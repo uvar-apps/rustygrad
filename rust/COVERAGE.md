@@ -8,15 +8,15 @@ This report covers the surfaces listed below. It excludes Python special methods
 
 ## Tensor
 
-Found related Rust names for 205 of 254 Python entries.
+Found related Rust names for 206 of 254 Python entries.
 
 ### Unmatched
 
-`alu`, `as_param`, `assign`, `call`, `clone`, `commit_dtype`, `compile`, `const`, `const_like`, `contiguous`, `contiguous_backward`, `copysign`, `custom_kernel`, `decode_hevc_frame`, `einsum`, `empty`, `empty_like`, `export`, `from_blob`, `from_url`, `hash`, `image_conv2d`, `image_dot`, `invalids`, `is_param_`, `keccak`, `linear_with_externs`, `link`, `max_numel`, `max_shape`, `newton_schulz`, `numpy`, `qr`, `random_bits`, `rearrange`, `replace`, `run`, `schedule_linear`, `sequential`, `shard`, `shard_`, `shard_like`, `svd`, `threefry`, `to_`, `uand`, `ufix`, `uprod`, `usum`
+`alu`, `as_param`, `assign`, `call`, `clone`, `commit_dtype`, `compile`, `const`, `const_like`, `contiguous`, `contiguous_backward`, `copysign`, `custom_kernel`, `decode_hevc_frame`, `einsum`, `empty`, `empty_like`, `export`, `from_blob`, `from_url`, `hash`, `image_conv2d`, `image_dot`, `invalids`, `is_param_`, `keccak`, `linear_with_externs`, `link`, `max_numel`, `max_shape`, `numpy`, `qr`, `random_bits`, `rearrange`, `replace`, `run`, `schedule_linear`, `sequential`, `shard`, `shard_`, `shard_like`, `svd`, `threefry`, `to_`, `uand`, `ufix`, `uprod`, `usum`
 
 ### Related names
 
-`T`, `abs`, `acos`, `acosh`, `add`, `all`, `allclose`, `any`, `arange`, `argmax`, `argmin`, `argsort`, `asin`, `asinh`, `atan`, `atanh`, `avg_pool2d`, `backward`, `batchnorm`, `bfloat16`, `binary_crossentropy`, `binary_crossentropy_logits`, `bitcast`, `bitwise_and`, `bitwise_not`, `bitwise_or`, `bitwise_xor`, `bool`, `cast`, `cat`, `ceil`, `celu`, `chunk`, `clamp`, `clip`, `conv2d`, `conv_transpose2d`, `cos`, `cosh`, `cross_entropy`, `cummax`, `cummin`, `cumprod`, `cumsum`, `data`, `detach`, `device`, `diag`, `diagonal`, `div`, `dot`, `double`, `dropout`, `dtype`, `element_size`, `elu`, `eq`, `erf`, `exp`, `exp2`, `expand`, `eye`, `flatten`, `flip`, `float`, `floor`, `fmod`, `full`, `full_like`, `gather`, `gelu`, `glorot_uniform`, `gradient`, `half`, `hardsigmoid`, `hardswish`, `hardtanh`, `int`, `interpolate`, `is_floating_point`, `isclose`, `isfinite`, `isinf`, `isnan`, `item`, `kaiming_normal`, `kaiming_uniform`, `layernorm`, `leaky_relu`, `lerp`, `linear`, `linspace`, `log`, `log10`, `log2`, `log_softmax`, `logaddexp`, `logcumsumexp`, `logical_not`, `logsigmoid`, `logsumexp`, `long`, `lshift`, `manual_seed`, `masked_fill`, `masked_select`, `matmul`, `max`, `max_pool2d`, `max_unpool2d`, `maximum`, `mean`, `meshgrid`, `min`, `minimum`, `mish`, `mod`, `mul`, `multinomial`, `nbytes`, `ndim`, `ne`, `neg`, `nll_loss`, `nonzero`, `normal`, `normalize`, `numel`, `one_hot`, `ones`, `ones_like`, `pad`, `pad_to`, `permute`, `pow`, `prod`, `quick_gelu`, `rand`, `rand_like`, `randint`, `randn`, `randn_like`, `randperm`, `realize`, `reciprocal`, `relu`, `relu6`, `repeat`, `repeat_interleave`, `reshape`, `rmsnorm`, `roll`, `round`, `rshift`, `rsqrt`, `scaled_dot_product_attention`, `scaled_uniform`, `scatter`, `scatter_reduce`, `selu`, `shape`, `short`, `shrink`, `shrink_to`, `sigmoid`, `sign`, `silu`, `sin`, `sinh`, `size`, `softmax`, `softmin`, `softplus`, `softsign`, `sort`, `sparse_categorical_crossentropy`, `split`, `sqrt`, `square`, `squeeze`, `stack`, `std`, `std_mean`, `sub`, `sum`, `swish`, `tan`, `tanh`, `to`, `tolist`, `topk`, `transpose`, `tril`, `triu`, `trunc`, `unflatten`, `unfold`, `uniform`, `unsqueeze`, `var`, `var_mean`, `view`, `where`, `zeros`, `zeros_like`
+`T`, `abs`, `acos`, `acosh`, `add`, `all`, `allclose`, `any`, `arange`, `argmax`, `argmin`, `argsort`, `asin`, `asinh`, `atan`, `atanh`, `avg_pool2d`, `backward`, `batchnorm`, `bfloat16`, `binary_crossentropy`, `binary_crossentropy_logits`, `bitcast`, `bitwise_and`, `bitwise_not`, `bitwise_or`, `bitwise_xor`, `bool`, `cast`, `cat`, `ceil`, `celu`, `chunk`, `clamp`, `clip`, `conv2d`, `conv_transpose2d`, `cos`, `cosh`, `cross_entropy`, `cummax`, `cummin`, `cumprod`, `cumsum`, `data`, `detach`, `device`, `diag`, `diagonal`, `div`, `dot`, `double`, `dropout`, `dtype`, `element_size`, `elu`, `eq`, `erf`, `exp`, `exp2`, `expand`, `eye`, `flatten`, `flip`, `float`, `floor`, `fmod`, `full`, `full_like`, `gather`, `gelu`, `glorot_uniform`, `gradient`, `half`, `hardsigmoid`, `hardswish`, `hardtanh`, `int`, `interpolate`, `is_floating_point`, `isclose`, `isfinite`, `isinf`, `isnan`, `item`, `kaiming_normal`, `kaiming_uniform`, `layernorm`, `leaky_relu`, `lerp`, `linear`, `linspace`, `log`, `log10`, `log2`, `log_softmax`, `logaddexp`, `logcumsumexp`, `logical_not`, `logsigmoid`, `logsumexp`, `long`, `lshift`, `manual_seed`, `masked_fill`, `masked_select`, `matmul`, `max`, `max_pool2d`, `max_unpool2d`, `maximum`, `mean`, `meshgrid`, `min`, `minimum`, `mish`, `mod`, `mul`, `multinomial`, `nbytes`, `ndim`, `ne`, `neg`, `newton_schulz`, `nll_loss`, `nonzero`, `normal`, `normalize`, `numel`, `one_hot`, `ones`, `ones_like`, `pad`, `pad_to`, `permute`, `pow`, `prod`, `quick_gelu`, `rand`, `rand_like`, `randint`, `randn`, `randn_like`, `randperm`, `realize`, `reciprocal`, `relu`, `relu6`, `repeat`, `repeat_interleave`, `reshape`, `rmsnorm`, `roll`, `round`, `rshift`, `rsqrt`, `scaled_dot_product_attention`, `scaled_uniform`, `scatter`, `scatter_reduce`, `selu`, `shape`, `short`, `shrink`, `shrink_to`, `sigmoid`, `sign`, `silu`, `sin`, `sinh`, `size`, `softmax`, `softmin`, `softplus`, `softsign`, `sort`, `sparse_categorical_crossentropy`, `split`, `sqrt`, `square`, `squeeze`, `stack`, `std`, `std_mean`, `sub`, `sum`, `swish`, `tan`, `tanh`, `to`, `tolist`, `topk`, `transpose`, `tril`, `triu`, `trunc`, `unflatten`, `unfold`, `uniform`, `unsqueeze`, `var`, `var_mean`, `view`, `where`, `zeros`, `zeros_like`
 
 ## Neural network layers
 
@@ -32,15 +32,15 @@ None
 
 ## Optimizers
 
-Found related Rust names for 2 of 8 Python entries.
+Found related Rust names for 8 of 8 Python entries.
 
 ### Unmatched
 
-`AdamW`, `LAMB`, `LARS`, `Muon`, `Optimizer`, `OptimizerGroup`
+None
 
 ### Related names
 
-`Adam`, `SGD`
+`Adam`, `AdamW`, `LAMB`, `LARS`, `Muon`, `Optimizer`, `OptimizerGroup`, `SGD`
 
 ## State
 

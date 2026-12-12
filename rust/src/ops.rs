@@ -414,3 +414,28 @@ impl Tensor {
         out
     }
 }
+
+impl Tensor {
+    /// Odd-polynomial Newton–Schulz iteration over the final two axes.
+    pub fn newton_schulz(&self, steps: usize, params: &[f32], eps: f32) -> Self {
+        assert!(self.ndim() >= 2 && !params.is_empty());
+        let d = self.ndim();
+        if self.shape()[d - 2] > self.shape()[d - 1] {
+            return self
+                .transpose(-2, -1)
+                .newton_schulz(steps, params, eps)
+                .transpose(-2, -1);
+        }
+        let mut g = self / (self.square().sum_axes(&[-2, -1], true).sqrt() + eps);
+        for _ in 0..steps {
+            let gram = g.matmul(&g.transpose(-2, -1));
+            let mut power = g;
+            g = &power * params[0];
+            for &c in &params[1..] {
+                power = gram.matmul(&power);
+                g = g + &power * c;
+            }
+        }
+        g
+    }
+}

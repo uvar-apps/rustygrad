@@ -244,7 +244,7 @@ fn sgd_replaces_parameters_and_rejects_stale_gradients() -> Result<()> {
         let mut w = Tensor::from([1., 2.]).to(device);
         let mut b = Tensor::from(0.).to(device);
         let grads = (&w + &b).square().sum().backward();
-        let opt = Sgd::new(0.25);
+        let mut opt = Sgd::new(0.25);
         opt.step([&mut w, &mut b], &grads)?;
         assert_eq!(w.to_vec()?, [0.5, 1.]);
         assert_eq!(b.item()?, -1.5);
@@ -325,6 +325,33 @@ fn grouped_conv1d_transpose_is_adjoint() -> Result<()> {
         assert_eq!(transpose.shape(), x.shape());
         for (u, v) in dx.to_vec()?.iter().zip(transpose.to_vec()?) {
             assert!((u - v).abs() < 1e-5);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn grouped_and_fused_optimizers() -> Result<()> {
+    use rustygrad::nn::{AdamW, OptimizerGroup, Sgd};
+    for device in devices() {
+        let mut w = Tensor::from([[1., 2.], [3., 4.]]).to(device);
+        let mut b = Tensor::from([1., 2.]).to(device);
+        let mut scale = Tensor::from(2.).to(device);
+        let (mut x, mut y) = (w.clone(), b.clone());
+        let mut group = OptimizerGroup::default();
+        let mut grouped = AdamW::new(0.01);
+        grouped.fused = true;
+        group.push(2, grouped);
+        group.push(1, Sgd::new(0.5));
+        let mut ordinary = AdamW::new(0.01);
+        for i in 1..=3 {
+            let grads = ((&w + &b).square().sum() + &scale).backward();
+            group.step([&mut w, &mut b, &mut scale], &grads)?;
+            let plain = (&x + &y).square().sum().backward();
+            ordinary.step([&mut x, &mut y], &plain)?;
+            assert_eq!(w.to_vec()?, x.to_vec()?);
+            assert_eq!(b.to_vec()?, y.to_vec()?);
+            assert_eq!(scale.item()?, 2. - 0.5 * i as f32);
         }
     }
     Ok(())
