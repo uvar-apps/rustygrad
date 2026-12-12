@@ -65,6 +65,14 @@ fn compare(device: Device) -> Result<()> {
         Ok(())
     };
 
+    let bounds = Tensor::from([-3., -2.5, 0., 1.5, 2.]).to(device);
+    check("lower_only", &bounds.clip(-2.5, None))?;
+    check("upper_only", &bounds.clip(None, 1.5))?;
+    check(
+        "clip_gradient",
+        &bounds.clip(-2.5, 1.5).sum().gradient([&bounds])[0],
+    )?;
+
     let mut rng = Generator::new(42);
     check("random_even", &rng.rand([2, 3]).to(device))?;
     check("random_odd", &rng.rand([5]).to(device))?;

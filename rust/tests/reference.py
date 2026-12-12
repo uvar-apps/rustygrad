@@ -4,6 +4,11 @@ from tinygrad import Context, Tensor, nn
 def emit(name, t):
   print(name, ','.join(map(str, t.shape)) or '-', *t.reshape(-1).tolist())
 
+bounds = Tensor([-3., -2.5, 0., 1.5, 2.])
+emit("lower_only", bounds.clip(-2.5, None))
+emit("upper_only", bounds.clip(None, 1.5))
+emit("clip_gradient", bounds.clip(-2.5, 1.5).sum().gradient(bounds)[0])
+
 Tensor.manual_seed(42)
 emit("random_even", Tensor.rand(2, 3))
 emit("random_odd", Tensor.rand(5))

@@ -134,8 +134,23 @@ impl Tensor {
             -(-self).maximum(&(-rhs))
         }
     }
-    pub fn clamp(&self, lo: f32, hi: f32) -> Self {
-        self.maximum(&self.scalar(lo)).minimum(&self.scalar(hi))
+    pub fn clamp(&self, lo: impl Into<Option<f32>>, hi: impl Into<Option<f32>>) -> Self {
+        let (lo, hi) = (lo.into(), hi.into());
+        assert!(
+            lo.is_some() || hi.is_some(),
+            "clamp requires at least one bound"
+        );
+        // Strict comparisons keep gradients at both boundaries and pass NaNs through.
+        let mut result = self.clone();
+        if let Some(lo) = lo {
+            let lower = self.scalar(lo);
+            result = result.less(&lower).where_cond(&lower, &result);
+        }
+        if let Some(hi) = hi {
+            let upper = self.scalar(hi);
+            result = upper.less(&result).where_cond(&upper, &result);
+        }
+        result
     }
     pub fn isfinite(&self) -> Self {
         self.isnan().bitwise_or(&self.isinf()).logical_not()
@@ -199,7 +214,7 @@ impl Tensor {
     pub fn lerp(&self, end: &Self, weight: &Self) -> Self {
         self + (end - self) * weight
     }
-    pub fn clip(&self, lo: f32, hi: f32) -> Self {
+    pub fn clip(&self, lo: impl Into<Option<f32>>, hi: impl Into<Option<f32>>) -> Self {
         self.clamp(lo, hi)
     }
     pub fn rsqrt(&self) -> Self {
