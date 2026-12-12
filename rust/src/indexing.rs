@@ -323,3 +323,105 @@ impl Tensor {
         (self.gather(axis, &order), order)
     }
 }
+
+/// Direct row reads avoid materializing an index-by-vocabulary mask during
+/// inference. Out-of-range indices select zero, matching tinygrad Embedding.
+#[derive(Debug)]
+struct Lookup {
+    rows: usize,
+    width: usize,
+}
+
+// SAFETY: byte ranges for selected rows are checked in the generated kernel.
+// The input table and output share a row layout and indices are int32.
+unsafe impl crate::CustomKernel for Lookup {
+    fn cpu(&self, inputs: &[&[u8]], output: &mut [u8]) -> crate::Result<()> {
+        if self.width == 0 {
+            return Ok(());
+        }
+        for (bytes, dest) in inputs[1]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(output.chunks_exact_mut(self.width))
+        {
+            let row = i32::from_le_bytes(*bytes) as usize;
+            if row < self.rows {
+                dest.copy_from_slice(&inputs[0][row * self.width..(row + 1) * self.width]);
+            }
+        }
+        Ok(())
+    }
+    fn backward(&self, inputs: &[Tensor], g: &Tensor) -> Vec<Option<Tensor>> {
+        let n = inputs[1].numel();
+        let width = crate::tensor::numel(&inputs[0].shape()[1..]);
+        let mask = inputs[1]
+            .reshape([n])
+            .one_hot(self.rows)
+            .t()
+            .bool()
+            .unsqueeze(-1);
+        let grad = mask
+            .where_cond(&g.reshape([n, width]), &g.scalar(0.))
+            .sum_axis(1, false);
+        vec![Some(grad.reshape(inputs[0].shape())), None]
+    }
+    #[cfg(feature = "cuda")]
+    fn cuda(&self, inputs: &[Tensor], out: &Tensor) -> crate::Result<(String, usize)> {
+        self.source(crate::cstyle::CUDA, inputs, out)
+    }
+    #[cfg(feature = "opencl")]
+    fn opencl(&self, inputs: &[Tensor], out: &Tensor) -> crate::Result<(String, usize)> {
+        self.source(crate::cstyle::OPENCL, inputs, out)
+    }
+}
+#[cfg(any(feature = "cuda", feature = "opencl"))]
+impl Lookup {
+    fn source(
+        &self,
+        header: &str,
+        inputs: &[Tensor],
+        out: &Tensor,
+    ) -> crate::Result<(String, usize)> {
+        assert_eq!(self.rows.checked_mul(self.width), Some(inputs[0].nbytes()));
+        assert_eq!(inputs[1].dtype(), crate::DType::I32);
+        assert_eq!(
+            inputs[1].numel().checked_mul(self.width),
+            Some(out.nbytes())
+        );
+        let bytes = out.nbytes();
+        let (width, rows) = (self.width.max(1), self.rows);
+        Ok((
+            format!(
+                "{header}
+KERNEL void run(GLOBAL unsigned char *out,GLOBAL const unsigned char *table,GLOBAL const int *ids){{
+  u64 gid=(u64)BLOCK*BLOCK_SIZE+LANE;
+  if (gid>={bytes}ULL) return;
+  u64 row=(u64)ids[gid/{width}ULL];
+  out[gid]=row<{rows}ULL ? table[row*{width}ULL+gid%{width}ULL] : 0;
+}}"
+            ),
+            bytes,
+        ))
+    }
+}
+impl Tensor {
+    pub fn lookup(&self, index: &Self) -> Self {
+        assert!(self.ndim() > 0 && index.dtype().is_int());
+        let rows = self.shape()[0];
+        assert!(rows <= i32::MAX as usize);
+        let width = crate::tensor::numel(&self.shape()[1..])
+            .checked_mul(self.element_size())
+            .expect("row too large");
+        let shape = [index.shape(), &self.shape()[1..]].concat();
+        let ids = if index.element_size() > 4 {
+            let valid = index
+                .less(&index.constant(crate::Scalar::Int(rows as i128)))
+                .bitwise_and(&index.greater_equal(&index.scalar(0.)));
+            valid.where_cond(&index.int(), &index.int().scalar(-1.))
+        } else {
+            index.int()
+        };
+        Self::custom_kernel(&[self, &ids], shape, self.dtype(), Lookup { rows, width })
+    }
+}

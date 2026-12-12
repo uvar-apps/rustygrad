@@ -11,6 +11,9 @@ pub type StateDict = BTreeMap<String, Tensor>;
 pub type TensorIO = Cursor<Vec<u8>>;
 
 pub trait Source: Sized {
+    fn path(&self) -> Option<&Path> {
+        None
+    }
     fn tensor(self) -> Result<Tensor>;
     fn reader(self) -> Result<TensorIO> {
         Ok(Cursor::new(self.tensor()?.to_bytes()?))
@@ -27,6 +30,7 @@ impl Source for &Tensor {
 macro_rules! files {
     ($($ty:ty),*) => {$(
         impl Source for $ty {
+            fn path(&self)->Option<&Path>{Some(Path::new(self))}
             fn tensor(self) -> Result<Tensor> { Tensor::from_file(self) }
         }
     )*};

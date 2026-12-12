@@ -395,6 +395,7 @@ impl Kernel {
             // Reductions and copies are boundaries between kernels.
             Op::Buffer
             | Op::Invalid
+            | Op::FromShards(_)
             | Op::Shard(..)
             | Op::Param(_)
             | Op::Custom(_)

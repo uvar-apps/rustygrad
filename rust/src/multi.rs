@@ -24,6 +24,23 @@ impl Shards {
 }
 
 impl Tensor {
+    /// Assemble local device tensors without copying them through a central buffer.
+    pub fn from_shards(parts: Vec<Self>, axis: Option<usize>) -> Self {
+        let first = parts.first().expect("empty device list");
+        assert!(parts.iter().all(|p| p.dtype() == first.dtype()
+            && p.shape() == first.shape()
+            && p.shards().is_none()));
+        if parts.len() == 1 {
+            return first.clone();
+        }
+        let mut shape = first.shape().to_vec();
+        if let Some(a) = axis {
+            shape[a] = shape[a].checked_mul(parts.len()).expect("shape overflow");
+        }
+        let (device, dtype) = (first.device(), first.dtype());
+        Self::new(Op::FromShards(axis), parts, shape, device, dtype)
+    }
+
     /// Partition equally on one axis or replicate on all devices with None.
     pub fn shard(&self, devices: &[Device], axis: Option<isize>) -> Self {
         assert!(!devices.is_empty(), "empty device group");
@@ -91,6 +108,12 @@ fn part(t: &Tensor, i: usize, n: usize, axis: Option<usize>, device: Device) -> 
 }
 
 pub(crate) fn distribute(op: &Op, src: &[Tensor], shape: &[usize], dtype: DType) -> Option<Shards> {
+    if let Op::FromShards(axis) = op {
+        return Some(Shards {
+            axis: *axis,
+            parts: src.to_vec(),
+        });
+    }
     if let Op::Shard(devices, axis) = op {
         let parts = devices
             .iter()

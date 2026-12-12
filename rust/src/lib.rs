@@ -29,6 +29,7 @@ pub mod hevc;
 mod indexing;
 mod jit;
 mod linalg;
+pub mod llm;
 mod movement;
 mod multi;
 pub mod nn;

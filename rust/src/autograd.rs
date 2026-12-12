@@ -116,6 +116,16 @@ impl Tensor {
             }
             Op::Flip(axes) => g.apply(Op::Flip(axes.clone()), g.shape().to_vec()),
             Op::Cast => g.cast(x.dtype()),
+            Op::FromShards(axis) => {
+                for (i, part) in self.0.src.iter().enumerate() {
+                    let local = match axis {
+                        Some(a) => g.narrow(*a as isize, i * part.shape()[*a], part.shape()[*a]),
+                        None => g.clone(),
+                    };
+                    grads.add(part, local.to(part.device()));
+                }
+                return;
+            }
             Op::Copy | Op::Shard(..) => g.to(x.device()),
             Op::Gather => g.shard_like(x),
             Op::Bounded(_) | Op::Contiguous => g.clone(),

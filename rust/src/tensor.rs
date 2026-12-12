@@ -56,6 +56,7 @@ pub(crate) enum Op {
     Buffer,
     Param(usize),
     Shard(Vec<Device>, Option<usize>),
+    FromShards(Option<usize>),
     Gather,
     Bounded(Vec<usize>),
     Custom(Rc<dyn crate::CustomKernel>),

@@ -138,10 +138,7 @@ impl Embedding {
         }
     }
     pub fn forward(&self, index: &Tensor) -> Tensor {
-        let mask = index.one_hot(self.weight.size(0)).bool().unsqueeze(-1);
-        mask.where_cond(&self.weight, &self.weight.scalar(0.))
-            .sum_axis(-2, false)
-            .cast(self.weight.dtype())
+        self.weight.lookup(index)
     }
     pub fn parameters(&mut self) -> [&mut Tensor; 1] {
         [&mut self.weight]
