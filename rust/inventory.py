@@ -2,6 +2,7 @@
 from pathlib import Path
 import os, re, subprocess
 from tinygrad import Tensor, nn
+from tinygrad.nn.onnx import onnx_ops
 
 root = Path(__file__).resolve().parent.parent
 docs = root / os.getenv("CARGO_TARGET_DIR", "target") / "doc" / "rustygrad"
@@ -46,5 +47,9 @@ lines += report("Neural network layers", public(nn), layers)
 lines += report("Optimizers", public(nn.optim), {n for n in public(nn.optim) if n.lower() in {s.lower() for s in rust_items("nn/optim")}})
 lines += report("State", public(nn.state), rust_items("nn/state"))
 lines += report("Datasets", public(nn.datasets), {s.lower() for s in rust_items("nn/datasets")})
+# Operator labels in the dispatcher are internal. Check quoted names in the runner source separately.
+ops = {name for p in (root/'rust/src/nn/onnx').glob('*.rs') for name in re.findall(r'"([A-Z][A-Za-z0-9]+)"', p.read_text())}
+lines += ["For ONNX, this check matches quoted operator names in the Rust runner source. It does not test execution or opset coverage.", ""]
+lines += report("ONNX operators", set(onnx_ops), ops)
 lines += report("Runtime modules", runtimes, {s.lower() for s in devices})
 (root/'rust/COVERAGE.md').write_text('\n'.join(lines))

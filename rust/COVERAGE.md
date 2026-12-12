@@ -66,6 +66,20 @@ None
 
 `cifar`, `mnist`
 
+For ONNX, this check matches quoted operator names in the Rust runner source. It does not test execution or opset coverage.
+
+## ONNX operators
+
+Found related Rust names for 171 of 171 Python entries.
+
+### Unmatched
+
+None
+
+### Related names
+
+`Abs`, `Acos`, `Acosh`, `Adagrad`, `Adam`, `Add`, `AffineGrid`, `And`, `ArgMax`, `ArgMin`, `ArrayFeatureExtractor`, `Asin`, `Asinh`, `Atan`, `Atanh`, `Attention`, `AveragePool`, `BatchNormalization`, `BiasGelu`, `Binarizer`, `BitwiseAnd`, `BitwiseNot`, `BitwiseOr`, `BitwiseXor`, `BlackmanWindow`, `Cast`, `CastLike`, `Ceil`, `Celu`, `CenterCropPad`, `Clip`, `Compress`, `Concat`, `Constant`, `ConstantOfShape`, `Contiguous`, `Conv`, `ConvInteger`, `ConvTranspose`, `Cos`, `Cosh`, `CumSum`, `DepthToSpace`, `DequantizeLinear`, `Div`, `Dropout`, `DynamicQuantizeLinear`, `Einsum`, `Elu`, `EmbedLayerNormalization`, `Equal`, `Erf`, `Exp`, `Expand`, `EyeLike`, `FastGelu`, `Flatten`, `Floor`, `Gather`, `GatherElements`, `GatherND`, `Gelu`, `Gemm`, `GlobalAveragePool`, `GlobalMaxPool`, `Gradient`, `Greater`, `GreaterOrEqual`, `GroupNormalization`, `HammingWindow`, `HannWindow`, `HardSigmoid`, `HardSwish`, `Hardmax`, `Identity`, `If`, `ImageDecoder`, `InstanceNormalization`, `IsInf`, `IsNaN`, `LRN`, `LayerNormalization`, `LeakyRelu`, `Less`, `LessOrEqual`, `Log`, `LogSoftmax`, `LpNormalization`, `MatMul`, `MatMulInteger`, `Max`, `MaxPool`, `MaxUnpool`, `Mean`, `MeanVarianceNormalization`, `Min`, `Mish`, `Mod`, `Momentum`, `Mul`, `Neg`, `NegativeLogLikelihoodLoss`, `NonZero`, `Not`, `OneHot`, `OptionalGetElement`, `OptionalHasElement`, `Or`, `PRelu`, `Pad`, `Pow`, `QLinearAdd`, `QLinearConv`, `QLinearGlobalAveragePool`, `QLinearMatMul`, `QLinearMul`, `QuantizeLinear`, `RMSNormalization`, `Range`, `Reciprocal`, `ReduceL1`, `ReduceL2`, `ReduceLogSum`, `ReduceLogSumExp`, `ReduceMax`, `ReduceMean`, `ReduceMin`, `ReduceProd`, `ReduceSum`, `ReduceSumSquare`, `Relu`, `Reshape`, `Resize`, `RotaryEmbedding`, `Round`, `Scatter`, `ScatterElements`, `ScatterND`, `Selu`, `Shape`, `Shrink`, `Sigmoid`, `Sign`, `Sin`, `Sinh`, `Size`, `SkipLayerNormalization`, `Slice`, `Softmax`, `SoftmaxCrossEntropyLoss`, `Softplus`, `Softsign`, `SpaceToDepth`, `Split`, `Sqrt`, `Squeeze`, `Sub`, `Sum`, `Swish`, `Tan`, `Tanh`, `TensorScatter`, `ThresholdedRelu`, `Tile`, `TopK`, `Transpose`, `Trilu`, `Unsqueeze`, `Upsample`, `Where`, `Xor`
+
 ## Runtime modules
 
 Found related Rust names for 6 of 16 Python entries.

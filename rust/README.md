@@ -89,9 +89,25 @@ Cloning a Rust handle shares its graph. Use `clone_to(device)` for an independen
 
 [SimpleTokenizer](src/llm/tokenizer.rs) reads GGUF metadata or a local Hugging Face tokenizer directory. Use `encode` and `decode` for whole strings. For generated tokens, call `stream_decoder()` once, `push(id)` for each token, then `finish()` to flush an incomplete UTF-8 sequence. [hf_load](src/llm/hf.rs) maps a local Hugging Face checkpoint into a named state dictionary. Use `WeightSource::One` for a tensor or `WeightSource::Stack` for a list of expert tensors.
 
+## Run an ONNX model
+
+[OnnxRunner](src/nn/onnx.rs) parses the protobuf model directly and executes nodes through Rust tensors. It accepts a file, a byte slice or a byte tensor. Supply a file path for models with external weights. The files must resolve within the model directory. Use trusted models, as the graph can request large allocations or loops and invalid operations can panic.
+
+```rust
+use rustygrad::{Device, Result, Tensor, nn::{onnx::OnnxRunner, state::StateDict}};
+
+fn classify(path: &str, images: Tensor) -> Result<StateDict> {
+    let runner = OnnxRunner::new(path, Device::from_env()?)?;
+    let input = runner.input_names().next().ok_or("expected a model input")?;
+    runner.run(&StateDict::from([(input.to_owned(), images)]))
+}
+```
+
+The [live ONNX tests](tests/onnx.rs) generate local fixtures and use Python ONNX Runtime as an independent reference. The Rust runner itself uses neither Python nor ONNX Runtime.
+
 ## Verify
 
-The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies and PyTorch before running the live comparisons. The all-features command also requires both GPU APIs, FFmpeg with libx265 and the development tools listed above.
+The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies, PyTorch, `onnx` and `onnxruntime` before running the live comparisons. The all-features command also requires both GPU APIs, FFmpeg with libx265 and the development tools listed above.
 
 ```sh
 cargo test -- --test-threads=12

@@ -1,6 +1,7 @@
 //! Layers and optimizers. Parameters are ordinary tensors replaced at each step.
 pub mod datasets;
 mod layers;
+pub mod onnx;
 pub mod state;
 use crate::{Device, Generator, Result, Tensor};
 pub use layers::*;
