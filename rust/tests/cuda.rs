@@ -185,3 +185,26 @@ fn matrix_gradients_match_reordered_contractions() -> Result<()> {
     assert_eq!(dw.to_bytes()?, a.t().matmul(&g).to_bytes()?);
     Ok(())
 }
+
+#[test]
+fn softmax_fusion_checks_axes_and_denominator() -> Result<()> {
+    use rustygrad::profile;
+    for width in [128, 259, 4096] {
+        let a = matrix(&[2, 3, width], 11).float() * 10.;
+        let b = matrix(&[2, 3, width], 7).float() * 10.;
+        let x = a.to(Device::Cuda).materialize()?;
+        let y = b.to(Device::Cuda).materialize()?;
+        let jit = TinyJit::capture([&x], |[x]| Ok([x.softmax(-1)]))?;
+        let ([s], p) = profile::capture(|| jit.run([&x]))?;
+        assert_eq!(p.events.len(), 1);
+        assert_eq!(p.events[0].name, "softmax");
+        for (v, w) in s.to_vec()?.into_iter().zip(a.softmax(-1).to_vec()?) {
+            assert!((v - w).abs() < 2e-6);
+        }
+        let numer = |x: &Tensor| (x - x.max_axis(-1, true).detach()).exp();
+        let wrong = numer(&x) / numer(&y).sum_axis(-1, true);
+        let (_, p) = profile::capture(|| wrong.to_vec())?;
+        assert!(p.events.iter().all(|e| e.name != "softmax"));
+    }
+    Ok(())
+}
