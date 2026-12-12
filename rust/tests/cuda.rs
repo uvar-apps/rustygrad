@@ -156,3 +156,32 @@ fn scheduled_grouped_convolutions() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn matrix_gradients_match_reordered_contractions() -> Result<()> {
+    use rustygrad::profile;
+    let (m, n, k) = (35, 43, 51);
+    let a = matrix(&[m, k], 11).float();
+    let b = matrix(&[k, n], 7).float();
+    let g = matrix(&[m, n], 5).float();
+    let (x, w, dy) = (
+        a.to(Device::Cuda).materialize()?,
+        b.to(Device::Cuda).materialize()?,
+        g.to(Device::Cuda).materialize()?,
+    );
+    let jit = TinyJit::capture([&x, &w, &dy], |[x, w, g]| {
+        Ok((x.matmul(&w) * g).sum().gradient([&x, &w]))
+    })?;
+    let ([dx, dw], trace) = profile::capture(|| jit.run([&x, &w, &dy]))?;
+    assert_eq!(
+        trace
+            .events
+            .iter()
+            .filter(|e| e.name == "matmul_f32")
+            .count(),
+        2
+    );
+    assert_eq!(dx.to_bytes()?, g.matmul(&b.t()).to_bytes()?);
+    assert_eq!(dw.to_bytes()?, a.t().matmul(&g).to_bytes()?);
+    Ok(())
+}

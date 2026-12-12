@@ -62,12 +62,31 @@ fn main() -> Result<()> {
         );
     }
     let b = load(1)?;
+    if name == "classifier" {
+        let (c, d) = (load(2)?, load(3)?);
+        return measure(
+            [&a, &b, &c, &d],
+            |[x, w, v, h]| {
+                let layer = |input: Tensor, weight: Tensor| {
+                    input
+                        .conv2d(&weight, None, Default::default())
+                        .relu()
+                        .max_pool2d([2, 2], [2, 2])
+                };
+                layer(layer(x, w), v).flatten(1).matmul(&h).softmax(-1)
+            },
+            samples,
+            repeats,
+            &dest,
+        );
+    }
     measure(
         [&a, &b],
         |[x, y]| match name.as_str() {
             "affine" => (x * 1.5 + y).relu(),
             "half" | "float" => x.matmul_dtype(&y, DType::F32),
             "half_t" => x.matmul_dtype(&y.t(), DType::F32),
+            "weight_grad" => x.matmul(&y).relu().square().mean().gradient([&y])[0].clone(),
             "conv" => x.conv2d(&y, None, Default::default()).relu(),
             _ => panic!("unknown binary benchmark"),
         },

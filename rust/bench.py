@@ -15,6 +15,8 @@ cases = {
   'sum': ('sum', square),
   'softmax': ('softmax', square),
   'conv': ('conv', (8, 16, 28, 28), (32, 16, 3, 3)),
+  'classifier': ('classifier', (64, 1, 28, 28), (16, 1, 5, 5), (32, 16, 3, 3), (800, 10)),
+  'weight_grad': ('weight_grad', (512, 512), (512, 512)),
 }
 ops = {
   'half': lambda x,y: x.matmul(y, dtype=dtypes.float),
@@ -25,6 +27,8 @@ ops = {
   'sum': lambda x: x.sum(),
   'softmax': lambda x: x.softmax(-1),
   'conv': lambda x,y: x.conv2d(y).relu(),
+  'classifier': lambda x,w,v,h: x.conv2d(w).relu().max_pool2d().conv2d(v).relu().max_pool2d().flatten(1).matmul(h).softmax(-1),
+  'weight_grad': lambda x,w: (x@w).relu().square().mean().gradient(w)[0],
 }
 
 def python_times(name, inputs, samples, repeats):
@@ -48,6 +52,7 @@ def compare(case, args):
     inputs = []
     for i,shape in enumerate(shapes):
       x = rng.uniform(-1,1,shape).astype(np.float32)
+      if name == "classifier" and i > 0: x *= (shape[0] if i == 3 else np.prod(shape[1:]))**-0.5
       if name.startswith("half"): x = x.astype(np.float16)
       np.save(Path(tmp)/f"{i}.npy", x.astype(np.float32))
       inputs.append(Tensor(x, device="CUDA").realize())
@@ -56,7 +61,7 @@ def compare(case, args):
     result = np.load(Path(tmp)/"result.npy")
     # Different tiling and reduction order change low bits of floating point results.
     assert result.shape == reference.shape and result.dtype == reference.dtype == np.float32
-    atol = {'sum': 2e-3, 'rows': 3e-5, 'softmax': 1e-8, 'affine': 2e-7}.get(name, 1e-4)
+    atol = {'sum': 2e-3, 'rows': 3e-5, 'softmax': 1e-8, 'affine': 2e-7, 'classifier': 1e-6, 'weight_grad': 1e-7}.get(name, 1e-4)
     np.testing.assert_allclose(result, reference, rtol=1e-5, atol=atol, equal_nan=False)
     p, r = statistics.median(py), statistics.median(rs)
     print(f"{case:<12} {p:10.2f} {r:10.2f} {p/r:8.2f}x {np.max(np.abs(result-reference)):12.3g}", flush=True)
