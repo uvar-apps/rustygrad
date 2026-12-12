@@ -45,6 +45,18 @@ DEV=CUDA cargo run --release --features cuda --example beautiful_mnist
 DEV=CPU BS=1 STEPS=1 EVAL=2 cargo run --release --example beautiful_mnist
 ```
 
+## Generate text
+
+[The decoder](src/llm/model.rs) loads dense Llama, Qwen2 and Qwen3 weights from local GGUF files. The [example](examples/llm.rs) takes the model path, a raw prompt, a token limit and a temperature. The default temperature of zero selects the most likely token. The example caps the context at 4,096 tokens. Use a checkpoint small enough for its expanded half-precision weights to fit on the chosen device.
+
+```sh
+mkdir -p target/llm
+curl -fLsS 'https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q8_0.gguf?download=true' -o target/llm/stories15M-q8_0.gguf
+DEV=CUDA cargo run --release --features cuda --example llm -- target/llm/stories15M-q8_0.gguf "Once upon a time" 24
+```
+
+`Transformer::forward` takes a batch of token IDs and a shared start position. It returns logits for the next token. `generate` accepts a single prompt, reuses its common prefix with the last generation and streams token IDs to a callback. `reset` releases the cache.
+
 ## API and implementation
 
 ```rust

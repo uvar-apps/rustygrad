@@ -5,13 +5,24 @@ use regex::Regex;
 use serde_json::Value;
 use std::{collections::HashMap, fs, path::Path};
 
+enum Segmentation {
+    BytePair {
+        words: fancy_regex::Regex,
+        pre_split: Option<Regex>,
+    },
+    Llama {
+        scores: Vec<f32>,
+        byte_ids: HashMap<u8, u32>,
+        add_space: bool,
+    },
+}
+
 pub struct SimpleTokenizer {
     normal: HashMap<Vec<u8>, u32>,
     special: HashMap<String, u32>,
     tokens: HashMap<u32, Vec<u8>>,
     sentences: Option<Regex>,
-    words: fancy_regex::Regex,
-    pre_split: Option<Regex>,
+    segmentation: Segmentation,
     pub preset: String,
     pub bos_id: Option<u32>,
     pub add_bos: bool,
@@ -110,6 +121,22 @@ impl SimpleTokenizer {
             tokens.insert(id, bytes.clone());
             ranks.insert(bytes, id);
         }
+        Self::assemble(
+            ranks,
+            tokens,
+            special,
+            preset,
+            Segmentation::BytePair { words, pre_split },
+        )
+    }
+
+    fn assemble(
+        ranks: HashMap<Vec<u8>, u32>,
+        mut tokens: HashMap<u32, Vec<u8>>,
+        special: impl IntoIterator<Item = (String, u32)>,
+        preset: String,
+        segmentation: Segmentation,
+    ) -> Result<Self> {
         let mut special_tokens = HashMap::new();
         let mut names = Vec::new();
         for (s, id) in special {
@@ -130,8 +157,7 @@ impl SimpleTokenizer {
             special: special_tokens,
             tokens,
             sentences,
-            words,
-            pre_split,
+            segmentation,
             preset,
             bos_id: None,
             add_bos: true,
@@ -153,7 +179,7 @@ impl SimpleTokenizer {
         if strings.len() != types.len() {
             return Err("vocabulary length mismatch".into());
         }
-        let (mut special, mut normal) = (Vec::new(), Vec::new());
+        let (mut special, mut normal): (Vec<(String, u32)>, _) = (Vec::new(), Vec::new());
         for (i, (s, ty)) in strings.iter().zip(types).enumerate() {
             let dst = if matches!(ty.as_u64(), Some(2..=4)) {
                 &mut special
@@ -165,11 +191,54 @@ impl SimpleTokenizer {
                 u32::try_from(i)?,
             ));
         }
-        let preset = kv
-            .get("tokenizer.ggml.pre")
-            .and_then(Value::as_str)
-            .ok_or("missing pre-tokenizer")?;
-        let mut tok = Self::new(normal, special, preset)?;
+        let mut tok = if kv.get("tokenizer.ggml.model").and_then(Value::as_str) == Some("llama") {
+            let scores: Vec<f32> = serde_json::from_value(
+                kv.get("tokenizer.ggml.scores")
+                    .ok_or("missing token scores")?
+                    .clone(),
+            )?;
+            if scores.len() != strings.len() {
+                return Err("vocabulary score length mismatch".into());
+            }
+            let mut tokens = HashMap::new();
+            let mut ranks = HashMap::new();
+            let mut byte_ids = HashMap::new();
+            for (word, id) in normal {
+                if types[id as usize] == 6 {
+                    let hex = word
+                        .strip_prefix("<0x")
+                        .and_then(|v| v.strip_suffix('>'))
+                        .ok_or("invalid byte token")?;
+                    let byte = u8::from_str_radix(hex, 16)?;
+                    byte_ids.insert(byte, id);
+                    tokens.insert(id, vec![byte]);
+                } else {
+                    tokens.insert(id, word.replace('▁', " ").into_bytes());
+                    ranks.insert(word.into_bytes(), id);
+                }
+            }
+            let add_space = kv
+                .get("tokenizer.ggml.add_space_prefix")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Self::assemble(
+                ranks,
+                tokens,
+                special,
+                "llama".into(),
+                Segmentation::Llama {
+                    scores,
+                    byte_ids,
+                    add_space,
+                },
+            )?
+        } else {
+            let preset = kv
+                .get("tokenizer.ggml.pre")
+                .and_then(Value::as_str)
+                .ok_or("missing pre-tokenizer")?;
+            Self::new(normal, special, preset)?
+        };
         let id = |key: &str| kv.get(key)?.as_u64()?.try_into().ok();
         tok.bos_id = id("tokenizer.ggml.bos_token_id");
         tok.add_bos = kv
@@ -265,10 +334,68 @@ impl SimpleTokenizer {
         }
         Ok(())
     }
+    // Llama SentencePiece BPE starts with Unicode scalars and prioritizes
+    // the greatest learned score. A byte token is the final fallback.
+    fn llama(
+        &self,
+        chunk: &str,
+        out: &mut Vec<u32>,
+        scores: &[f32],
+        byte_ids: &HashMap<u8, u32>,
+        add_space: bool,
+    ) -> Result<()> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let mut text = String::new();
+        if out.is_empty() && add_space {
+            text.push('▁');
+        }
+        text.push_str(&chunk.replace(' ', "▁"));
+        let mut cuts: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+        cuts.push(text.len());
+        let data = text.as_bytes();
+        loop {
+            let mut best = f32::NEG_INFINITY;
+            let mut at = None;
+            for (i, w) in cuts.windows(3).enumerate() {
+                if let Some(&id) = self.normal.get(&data[w[0]..w[2]])
+                    && scores[id as usize] > best
+                {
+                    best = scores[id as usize];
+                    at = Some(i + 1);
+                }
+            }
+            let Some(index) = at else {
+                break;
+            };
+            cuts.remove(index);
+        }
+        for w in cuts.windows(2) {
+            let piece = &data[w[0]..w[1]];
+            if let Some(&id) = self.normal.get(piece) {
+                out.push(id);
+            } else {
+                for b in piece {
+                    out.push(*byte_ids.get(b).ok_or("missing fallback byte")?);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn sentence(&self, chunk: &str, out: &mut Vec<u32>) -> Result<()> {
+        let (words, pre_split) = match &self.segmentation {
+            Segmentation::BytePair { words, pre_split } => (words, pre_split),
+            Segmentation::Llama {
+                scores,
+                byte_ids,
+                add_space,
+            } => return self.llama(chunk, out, scores, byte_ids, *add_space),
+        };
         let mut pieces = vec![];
         let mut start = 0;
-        if let Some(pre) = &self.pre_split {
+        if let Some(pre) = pre_split {
             for m in pre.find_iter(chunk) {
                 pieces.extend([&chunk[start..m.start()], m.as_str()]);
                 start = m.end();
@@ -277,15 +404,15 @@ impl SimpleTokenizer {
         pieces.push(&chunk[start..]);
         for piece in pieces {
             let mut prev = 0;
-            for m in self.words.find_iter(piece) {
+            for m in words.find_iter(piece) {
                 let m = m?;
-                if self.pre_split.is_some() && m.start() != prev {
+                if pre_split.is_some() && m.start() != prev {
                     self.word(&piece.as_bytes()[prev..m.start()], out)?;
                 }
                 self.word(m.as_str().as_bytes(), out)?;
                 prev = m.end();
             }
-            if self.pre_split.is_some() && prev != piece.len() {
+            if pre_split.is_some() && prev != piece.len() {
                 self.word(&piece.as_bytes()[prev..], out)?;
             }
         }

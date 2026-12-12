@@ -92,3 +92,18 @@ print(json.dumps([text,list(normal.items()),list(special.items()),{p:SimpleToken
     }
     Ok(())
 }
+
+#[test]
+fn llama_scored_pieces_and_byte_fallback() -> Result<()> {
+    let metadata = serde_json::from_value(json!({
+        "tokenizer.ggml.model":"llama",
+        "tokenizer.ggml.tokens":["▁","a","b","ab","▁a","<0xC3>","<0xA9>","<s>"],
+        "tokenizer.ggml.token_type":[1,1,1,1,1,6,6,3],
+        "tokenizer.ggml.scores":[0.,0.,0.,-2.,-1.,0.,0.,0.],
+        "tokenizer.ggml.bos_token_id":7
+    }))?;
+    let tok = SimpleTokenizer::from_gguf_kv(&metadata)?;
+    assert_eq!(tok.encode("abé")?, [4, 2, 5, 6]);
+    assert_eq!(tok.decode(&[7, 4, 2, 5, 6])?, "<s> abé");
+    Ok(())
+}
