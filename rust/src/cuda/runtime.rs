@@ -60,6 +60,10 @@ impl Target {
     pub(crate) fn compute(self) -> Result<&'static Arc<CudaStream>> {
         Ok(&self.runtime()?.compute)
     }
+    /// Borrow the primary context for external CUDA command submission.
+    pub fn context_handle(self) -> Result<*mut std::ffi::c_void> {
+        Ok(self.compute()?.context().cu_ctx().cast())
+    }
     pub fn synchronize(self) -> Result<()> {
         let rt = self.runtime()?;
         rt.compute.synchronize()?;

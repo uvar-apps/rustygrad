@@ -10,7 +10,7 @@ mod fusion;
 pub(crate) use fusion::Fusion;
 mod compiler;
 mod ptx;
-pub use compiler::{Arg, Kernel, disassemble};
+pub use compiler::{Arg, Kernel, assemble_ptx, disassemble};
 use compiler::{Source, compile};
 pub use cudarc::driver::LaunchConfig;
 use std::rc::Rc;

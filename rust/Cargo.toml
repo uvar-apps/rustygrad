@@ -43,10 +43,18 @@ ureq = "3.6.0"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
+[dev-dependencies]
+libc = "0.2"
+
 [[example]]
 name = "serve"
 required-features = ["serve"]
 
 [[example]]
 name = "bench_compare"
+required-features = ["cuda"]
+
+[[example]]
+name = "cuda_backend"
+crate-type = ["cdylib"]
 required-features = ["cuda"]

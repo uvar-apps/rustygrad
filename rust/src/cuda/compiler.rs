@@ -35,19 +35,30 @@ fn toolkit(name: &str) -> Command {
     ))
 }
 
-impl Target {
-    pub(super) fn arch(self) -> Result<String> {
-        let (major, minor) = self.compute()?.context().compute_capability()?;
-        Ok(format!("sm_{major}{minor}"))
-    }
-    /// Compile CUDA C to PTX. CUDA C custom kernels on the PTX target
-    /// also take this route when they provide no native PTX implementation.
-    pub fn compile_cuda(self, src: &str) -> Result<String> {
+impl Renderer {
+    /// Compile to PTX without creating a CUDA context. This can be used
+    /// in compilation workers and for cross-compilation.
+    pub fn compile(self, arch: &str, src: &str) -> Result<String> {
+        let capability: u32 = arch
+            .strip_prefix("sm_")
+            .ok_or("invalid CUDA architecture")?
+            .parse()?;
         if src.as_bytes().contains(&0) {
-            return Err("embedded NUL in CUDA C".into());
+            return Err("embedded NUL in CUDA source".into());
         }
-        let arch = self.arch()?;
-        if self.renderer == Renderer::Nvcc {
+        if self == Renderer::Ptx {
+            let version = match capability {
+                120.. => "8.7",
+                89.. => "7.8",
+                _ => "7.5",
+            };
+            // Restrict substitutions to directives. Valid user identifiers
+            // can contain TARGET and VERSION.
+            return Ok(src
+                .replace(".target TARGET", &format!(".target {arch}"))
+                .replace(".version VERSION", &format!(".version {version}")));
+        }
+        if self == Renderer::Nvcc {
             let dir = tempfile::tempdir()?;
             let input = dir.path().join("kernel.cu");
             let output = dir.path().join("kernel.ptx");
@@ -80,31 +91,43 @@ impl Target {
         };
         Ok(compile_ptx_with_opts(src, opts)?.to_src())
     }
+}
+
+pub fn assemble_ptx(arch: &str, ptx: &str) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("kernel.ptx");
+    let output = dir.path().join("kernel.cubin");
+    fs::write(&input, Renderer::Ptx.compile(arch, ptx)?)?;
+    command(
+        toolkit("ptxas")
+            .arg(format!("-arch={arch}"))
+            .arg(&input)
+            .arg("-o")
+            .arg(&output),
+    )?;
+    Ok(fs::read(output)?)
+}
+
+impl Target {
+    pub(super) fn arch(self) -> Result<String> {
+        let (major, minor) = self.compute()?.context().compute_capability()?;
+        Ok(format!("sm_{major}{minor}"))
+    }
+    pub fn compile_cuda(self, src: &str) -> Result<String> {
+        let renderer = if self.renderer == Renderer::Ptx {
+            Renderer::Nvrtc
+        } else {
+            self.renderer
+        };
+        renderer.compile(&self.arch()?, src)
+    }
 
     pub fn specialize_ptx(self, src: &str) -> Result<String> {
-        let arch = self.arch()?;
-        let capability: u32 = arch[3..].parse()?;
-        let version = match capability {
-            120.. => "8.7",
-            89.. => "7.8",
-            _ => "7.5",
-        };
-        Ok(src.replace("TARGET", &arch).replace("VERSION", version))
+        Renderer::Ptx.compile(&self.arch()?, src)
     }
 
     pub fn assemble(self, ptx: &str) -> Result<Vec<u8>> {
-        let dir = tempfile::tempdir()?;
-        let input = dir.path().join("kernel.ptx");
-        let output = dir.path().join("kernel.cubin");
-        fs::write(&input, self.specialize_ptx(ptx)?)?;
-        command(
-            toolkit("ptxas")
-                .arg(format!("-arch={}", self.arch()?))
-                .arg(&input)
-                .arg("-o")
-                .arg(&output),
-        )?;
-        Ok(fs::read(output)?)
+        assemble_ptx(&self.arch()?, ptx)
     }
 
     pub fn load_ptx(self, ptx: &str, entry: &str) -> Result<Kernel> {
@@ -170,6 +193,11 @@ pub struct Kernel {
 }
 
 impl Kernel {
+    /// Borrow the CUDA function handle. Keep this kernel alive while it is in use.
+    pub fn handle(&self) -> *mut std::ffi::c_void {
+        self.function.cu_function().cast()
+    }
+
     /// Launch a function on the target's compute queue.
     /// # Safety
     /// The argument list must match the function signature exactly. The

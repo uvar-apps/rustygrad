@@ -1661,6 +1661,7 @@ dependencies = [
  "flate2",
  "image",
  "keccak",
+ "libc",
  "libloading 0.8.9",
  "minijinja",
  "minijinja-contrib",
