@@ -1,6 +1,6 @@
 //! Port of examples/beautiful_mnist.py. See rust/README.md for the IDX files.
 use rustygrad::{
-    Device, Generator, Result, Tensor, TinyJit,
+    DType, Device, Generator, InputSpec, Result, SymbolicJit, Tensor, Variable,
     nn::{Adam, BatchNorm, Conv2d, Linear, datasets::Mnist},
 };
 
@@ -86,17 +86,17 @@ fn main() -> Result<()> {
         }
         opt.step(model.parameters(), &loss.backward())?;
     }
-    let example = Tensor::zeros([batch.min(eval), 1, 28, 28]).to(device);
-    let predict = TinyJit::capture([&example], |[x]| Ok([model.forward(&x, false)?]))?;
+    let bs = Variable::new("batch", 1, batch);
+    let spec = InputSpec::new(
+        [bs.dim(), 1.into(), 28.into(), 28.into()],
+        DType::F32,
+        device,
+    );
+    let mut predict = SymbolicJit::new([spec], |[x], _| Ok([model.forward(&x, false)?]));
     let mut correct = 0;
     for indices in (0..eval).collect::<Vec<_>>().chunks(batch) {
         let (x, y) = test.batch(indices, device);
-        let logits = if x.shape() == example.shape() {
-            let [out] = predict.run([&x])?;
-            out
-        } else {
-            model.forward(&x, false)?
-        };
+        let [logits] = predict.run([&x])?;
         let scores = logits.to_vec()?;
         for (row, label) in scores.as_chunks::<10>().0.iter().zip(y) {
             let pred = (0..10).max_by(|&i, &j| row[i].total_cmp(&row[j])).unwrap();

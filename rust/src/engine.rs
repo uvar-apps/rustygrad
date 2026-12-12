@@ -59,7 +59,7 @@ impl Tensor {
         let buffer = match self.0.op {
             _ if self.0.shards.is_some() => self.0.shards.as_ref().unwrap().gather().buffer()?,
             Op::Gather => self.0.src[0].buffer()?,
-            Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
+            Op::Bounded(_) | Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
                 self.0.src[0].buffer()?
             }
             Op::Copy => Rc::new(self.0.src[0].buffer()?.copy_to(self.device())?),
@@ -409,7 +409,7 @@ impl Kernel {
             Op::Literal(c) => Instr::Const(t.dtype().cast(*c)),
             Op::Arange => Instr::Index(index),
             Op::Cast => Instr::Cast(self.emit(&src[0], index, ctx)),
-            Op::Gather | Op::Reshape | Op::Detach | Op::ContiguousBackward => {
+            Op::Gather | Op::Bounded(_) | Op::Reshape | Op::Detach | Op::ContiguousBackward => {
                 return self.emit(&src[0], index, ctx);
             }
             Op::Pad(_) if src[0].numel() == 0 => Instr::Const(t.dtype().cast(Scalar::Int(0))),

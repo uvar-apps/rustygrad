@@ -57,6 +57,7 @@ pub(crate) enum Op {
     Param(usize),
     Shard(Vec<Device>, Option<usize>),
     Gather,
+    Bounded(Vec<usize>),
     Custom(Rc<dyn crate::CustomKernel>),
     Const(Scalar),
     Literal(Scalar),
@@ -920,8 +921,11 @@ impl Tensor {
     pub fn clone_to(&self, device: Device) -> Self {
         self.to(device).contiguous().is_param_(self.is_param())
     }
-    /// Largest possible dimensions for this concrete graph.
+    /// Upper bounds on an annotated input or symbolic reshape.
     pub fn max_shape(&self) -> &[usize] {
+        if let Op::Bounded(shape) = &self.0.op {
+            return shape;
+        }
         self.shape()
     }
     pub fn max_numel(&self) -> usize {

@@ -405,3 +405,38 @@ fn large_parallel_outputs_have_disjoint_ranges() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn bounded_replay_unifies_dimensions() -> Result<()> {
+    use rustygrad::{DType, InputSpec, SymbolicJit, Variable};
+    for dev in devices() {
+        let n = Variable::new("rows", 1, 8);
+        let xspec = InputSpec::new([n.dim(), 2.into()], DType::F32, dev);
+        let yspec = InputSpec::new([n.dim() * 2], DType::F32, dev);
+        let mut jit = SymbolicJit::new([xspec, yspec], |[x, y], bindings| {
+            assert_eq!(x.max_shape(), [8, 2]);
+            let yr = y.reshape_symbolic(&[n.dim(), 2.into()], bindings)?;
+            assert_eq!(yr.max_numel(), 16);
+            let loss = (&x * &yr).sum();
+            let [dy] = loss.gradient([&y]);
+            Ok([loss, dy])
+        });
+        for rows in [2, 3, 2, 8, 3] {
+            let x = Tensor::ones([rows, 2]).to(dev);
+            let y = Tensor::arange(rows * 2).float().to(dev);
+            let [value, grad] = jit.run([&x, &y])?;
+            assert_eq!(value.item()?, (rows * (rows * 2 - 1)) as f32);
+            assert_eq!(grad.to_vec()?, vec![1.; rows * 2]);
+        }
+        assert_eq!(jit.specializations(), 3);
+        assert!(
+            jit.run([&Tensor::ones([1, 2]).to(dev), &Tensor::ones([4]).to(dev)])
+                .is_err()
+        );
+        assert!(
+            jit.run([&Tensor::ones([9, 2]).to(dev), &Tensor::ones([18]).to(dev)])
+                .is_err()
+        );
+    }
+    Ok(())
+}

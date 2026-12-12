@@ -192,7 +192,12 @@ impl Linear<Plan> {
             }
             Op::Invalid => return Err("unassigned tensor in graph".into()),
             Op::Buffer => return Err("unbound buffer".into()),
-            Op::Gather | Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
+            Op::Gather
+            | Op::Bounded(_)
+            | Op::Reshape
+            | Op::Detach
+            | Op::ContiguousBackward
+            | Op::Bitcast => {
                 return self.slot(&t.0.src[0], slots);
             }
             Op::Copy => Step::Copy(self.slot(&t.0.src[0], slots)?, t.device()),

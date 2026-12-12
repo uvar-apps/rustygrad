@@ -118,7 +118,7 @@ impl Tensor {
             Op::Cast => g.cast(x.dtype()),
             Op::Copy | Op::Shard(..) => g.to(x.device()),
             Op::Gather => g.shard_like(x),
-            Op::Contiguous => g.clone(),
+            Op::Bounded(_) | Op::Contiguous => g.clone(),
             Op::ContiguousBackward => g.contiguous(),
             Op::Reshape => g.reshape(x.shape()),
             Op::Permute(order) => {

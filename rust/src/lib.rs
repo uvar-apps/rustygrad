@@ -35,6 +35,8 @@ pub mod nn;
 mod ops;
 mod rng;
 mod storage;
+mod symbolic;
+pub use symbolic::{Bindings, Bound, Dim, InputSpec, SymbolicJit, Variable};
 mod tensor;
 mod training;
 pub use training::{Attention, Reduction};
