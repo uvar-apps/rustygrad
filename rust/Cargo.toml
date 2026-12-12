@@ -46,3 +46,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 [[example]]
 name = "serve"
 required-features = ["serve"]
+
+[[example]]
+name = "bench_compare"
+required-features = ["cuda"]
