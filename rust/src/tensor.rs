@@ -398,6 +398,9 @@ impl Tensor {
     }
 
     pub fn to_vec_as<T: Element>(&self) -> Result<Vec<T>> {
+        if self.device() == Device::Disk && self.dtype() != T::DTYPE {
+            return self.to(Device::Cpu).to_vec_as();
+        }
         let bytes = self.cast(T::DTYPE).to_bytes()?;
         Ok(bytes.chunks(T::DTYPE.itemsize()).map(T::read).collect())
     }

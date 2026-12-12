@@ -26,6 +26,7 @@ mod multi;
 pub mod nn;
 mod ops;
 mod rng;
+mod storage;
 mod tensor;
 mod training;
 pub use training::{Attention, Reduction};
@@ -45,6 +46,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Device {
     #[default]
     Cpu,
+    Disk,
+    Npy,
+    Null,
     #[cfg(feature = "cuda")]
     Cuda,
 }
@@ -55,9 +59,11 @@ impl Device {
         match std::env::var("DEV") {
             Err(std::env::VarError::NotPresent) => Ok(Self::Cpu),
             Ok(name) if name == "CPU" => Ok(Self::Cpu),
+            Ok(name) if name == "NULL" => Ok(Self::Null),
+            Ok(name) if name == "NPY" => Ok(Self::Npy),
             #[cfg(feature = "cuda")]
             Ok(name) if name == "CUDA" => Ok(Self::Cuda),
-            _ => Err("use DEV=CPU, or DEV=CUDA with --features cuda".into()),
+            _ => Err("use DEV=CPU, NPY, NULL, or CUDA with --features cuda".into()),
         }
     }
 }

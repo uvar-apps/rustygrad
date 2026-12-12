@@ -187,11 +187,7 @@ for a in dtypes.all:
 
 #[test]
 fn random_bits_and_integer_extremes() -> rustygrad::Result<()> {
-    for dev in [
-        Device::Cpu,
-        #[cfg(feature = "cuda")]
-        Device::Cuda,
-    ] {
+    for dev in devices() {
         let key = Tensor::from_slice(&[42u32, 123], [2]).to(dev);
         let counter = Tensor::from_slice(&[900u32, 1], [2]).to(dev);
         let bits = Tensor::random_bits(&key, &counter, 9);

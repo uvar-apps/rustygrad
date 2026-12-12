@@ -3,29 +3,31 @@ use crate::{DType, Result, Tensor};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs,
-    io::{Cursor, Read, Seek, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
 };
 
 pub type StateDict = BTreeMap<String, Tensor>;
 pub type TensorIO = Cursor<Vec<u8>>;
 
-pub trait Source {
-    fn reader(self) -> Result<TensorIO>;
+pub trait Source: Sized {
+    fn tensor(self) -> Result<Tensor>;
+    fn reader(self) -> Result<TensorIO> {
+        Ok(Cursor::new(self.tensor()?.to_bytes()?))
+    }
 }
 impl Source for &Tensor {
-    fn reader(self) -> Result<TensorIO> {
+    fn tensor(self) -> Result<Tensor> {
         if self.ndim() != 1 || self.dtype() != DType::U8 {
             return Err("expected one-dimensional byte tensor".into());
         }
-        Ok(Cursor::new(self.to_bytes()?))
+        Ok(self.clone())
     }
 }
 macro_rules! files {
     ($($ty:ty),*) => {$(
         impl Source for $ty {
-            fn reader(self) -> Result<TensorIO> { Ok(Cursor::new(fs::read(self)?)) }
+            fn tensor(self) -> Result<Tensor> { Tensor::from_file(self) }
         }
     )*};
 }
@@ -97,27 +99,30 @@ const DTYPES: &[(&str, DType)] = {
     ]
 };
 
-pub fn safe_load_metadata(source: impl Source) -> Result<(TensorIO, usize, Value)> {
-    let mut file = source.reader()?;
-    let mut length = [0u8; 8];
-    file.read_exact(&mut length)?;
+pub fn safe_load_metadata(source: impl Source) -> Result<(Tensor, usize, Value)> {
+    let file = source.tensor()?;
+    if file.numel() < 8 {
+        return Err("truncated file".into());
+    }
+    let length: [u8; 8] = file.narrow(0, 0, 8).to_bytes()?.as_slice().try_into()?;
     let len = usize::try_from(u64::from_le_bytes(length))?;
     let start = len.checked_add(8).ok_or("invalid header size")?;
     if len > 100_000_000 {
         return Err("oversized header".into());
     }
-    let header: Value =
-        serde_json::from_slice(file.get_ref().get(8..start).ok_or("truncated header")?)?;
+    if start > file.numel() {
+        return Err("truncated header".into());
+    }
+    let header: Value = serde_json::from_slice(&file.narrow(0, 8, len).to_bytes()?)?;
     if !header.is_object() {
         return Err("invalid safetensors header".into());
     }
-    file.seek(std::io::SeekFrom::Start(start as u64))?;
     Ok((file, start, header))
 }
 
 pub fn safe_load(source: impl Source) -> Result<StateDict> {
     let (file, start, header) = safe_load_metadata(source)?;
-    let data = &file.get_ref()[start..];
+    let data = file.narrow(0, start, file.numel() - start);
     let mut out = StateDict::new();
     let mut ranges = Vec::new();
     for (name, entry) in header.as_object().unwrap() {
@@ -137,7 +142,7 @@ pub fn safe_load(source: impl Source) -> Result<StateDict> {
             .try_fold(1usize, |n, &s| n.checked_mul(s))
             .and_then(|n| n.checked_mul(dtype.itemsize()))
             .ok_or("shape overflow")?;
-        if hi.checked_sub(lo) != Some(len) || hi > data.len() {
+        if hi.checked_sub(lo) != Some(len) || hi > data.numel() {
             return Err(format!("bad tensor offsets for {name}").into());
         }
         ranges.push((lo, hi, name, shape, dtype));
@@ -151,10 +156,10 @@ pub fn safe_load(source: impl Source) -> Result<StateDict> {
         end = hi;
         out.insert(
             name.clone(),
-            Tensor::from_bytes(data[lo..hi].to_vec(), shape, dtype),
+            data.narrow(0, lo, hi - lo).bitcast(dtype).reshape(shape),
         );
     }
-    if end != data.len() {
+    if end != data.numel() {
         return Err("trailing tensor data".into());
     }
     Ok(out)

@@ -12,11 +12,12 @@ rustygrad::impl_state!(Model, linear, bn);
 
 #[test]
 fn model_state() -> Result<()> {
-    for device in [
+    let devices = [
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
-    ] {
+    ];
+    for device in devices {
         let mut rng = Generator::new(11);
         let mut model = Model {
             linear: Linear::new(3, 2, true, device, &mut rng),
@@ -188,5 +189,34 @@ torch.save(state,dst/"legacy.pt",_use_new_zipfile_serialization=False)
         assert_eq!(state["mask"].dtype(), DType::Bool);
         assert_eq!(state["scalar"].to_vec_as::<i64>()?, [17]);
     }
+    Ok(())
+}
+
+#[test]
+fn storage_devices_and_disk_range_replay() -> Result<()> {
+    use rustygrad::TinyJit;
+    let dir = tempfile::tempdir()?;
+    let x = Tensor::from_slice(&[i64::MIN, 1, 2, 3, 4, 5], [3, 2]);
+    let file = x.to_file(dir.path().join("tensor"))?;
+    assert_eq!(file.device(), Device::Disk);
+    let slice = file.narrow(0, 1, 2);
+    assert_eq!(slice.to_vec_as::<i64>()?, [2, 3, 4, 5]);
+    let jit = TinyJit::capture([&file], |[file]| {
+        Ok([file.narrow(0, 1, 2).to(Device::Cpu).sum()])
+    })?;
+    assert_eq!(jit.run([&file])?[0].item_as::<i64>()?, 14);
+    assert_eq!(jit.run([&x.to(Device::Disk)])?[0].item_as::<i64>()?, 14);
+    #[cfg(feature = "cuda")]
+    assert_eq!(slice.to(Device::Cuda).sum().item_as::<i64>()?, 14);
+    assert!(file.narrow(1, 1, 1).to_bytes().is_err());
+    let path = dir.path().join("tensor.npy");
+    x.write_npy::<i64>(&path)?;
+    let t = Tensor::read_npy::<i64>(&path)?;
+    assert_eq!(t.device(), Device::Npy);
+    assert_eq!(t.to_bytes()?, x.to_bytes()?);
+    assert_eq!(t.numpy::<i64>()?[[0, 0]], i64::MIN);
+    let null = Tensor::ones([4, 4]).to(Device::Null).square().sum();
+    null.realize()?;
+    assert!(null.to_vec().is_err());
     Ok(())
 }

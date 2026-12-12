@@ -8,6 +8,8 @@ use crate::{DType, Device, Result, Tensor, dtype::Scalar};
 
 pub(crate) enum Buffer {
     Cpu(Rc<Vec<u8>>),
+    Disk(crate::storage::Disk),
+    Null,
     #[cfg(feature = "cuda")]
     Cuda(cudarc::driver::CudaSlice<u8>),
 }
@@ -16,6 +18,8 @@ impl Buffer {
     pub fn read(&self) -> Result<Vec<u8>> {
         match self {
             Self::Cpu(data) => Ok(data.as_ref().clone()),
+            Self::Disk(d) => d.read(),
+            Self::Null => Err("NULL has no readable storage".into()),
             #[cfg(feature = "cuda")]
             Self::Cuda(data) => Ok(data.stream().clone_dtoh(data)?),
         }
@@ -23,14 +27,17 @@ impl Buffer {
 
     pub(crate) fn copy_to(&self, device: Device) -> Result<Self> {
         match device {
-            Device::Cpu => Ok(Self::Cpu(Rc::new(self.read()?))),
+            Device::Cpu | Device::Npy => match self {
+                Self::Cpu(data) => Ok(Self::Cpu(data.clone())),
+                _ => Ok(Self::Cpu(Rc::new(self.read()?))),
+            },
+            Device::Disk => Ok(Self::Disk(crate::storage::Disk::temporary(&self.read()?)?)),
+            Device::Null => Ok(Self::Null),
             #[cfg(feature = "cuda")]
-            Device::Cuda => {
-                let Self::Cpu(data) = self else {
-                    unreachable!()
-                };
-                Ok(Self::Cuda(crate::cuda::upload(data)?))
-            }
+            Device::Cuda => Ok(Self::Cuda(match self {
+                Self::Cpu(data) => crate::cuda::upload(data)?,
+                _ => crate::cuda::upload(&self.read()?)?,
+            })),
         }
     }
 }
@@ -218,6 +225,8 @@ impl Lowering {
 
 pub(crate) enum Program {
     Cpu(Kernel),
+    DiskRange(usize, usize),
+    Null,
     Custom(Rc<dyn crate::CustomKernel>, usize),
     #[cfg(feature = "cuda")]
     Cuda(crate::cuda::Program),
@@ -226,11 +235,15 @@ pub(crate) enum Program {
 /// Kernel selection and fusion happen before compilation or device access.
 pub(crate) enum Plan {
     Custom(Tensor),
+    Disk(Tensor),
     Scalar(Kernel, Device, Vec<Tensor>),
 }
 
 impl Plan {
     pub fn lower(t: &Tensor) -> Self {
+        if t.device() == Device::Disk {
+            return Self::Disk(t.clone());
+        }
         if matches!(t.0.op, Op::Custom(_)) {
             return Self::Custom(t.clone());
         }
@@ -240,19 +253,25 @@ impl Plan {
 
     pub fn inputs(&self) -> &[Tensor] {
         match self {
-            Self::Custom(t) => &t.0.src,
+            Self::Custom(t) | Self::Disk(t) => &t.0.src,
             Self::Scalar(_, _, inputs) => inputs,
         }
     }
 
     pub fn compile(self) -> Result<Program> {
         Ok(match self {
+            Self::Disk(t) => {
+                let (start, len) = crate::storage::disk_range(&t)?;
+                Program::DiskRange(start, len)
+            }
             Self::Custom(t) => {
                 let Op::Custom(kernel) = &t.0.op else {
                     unreachable!()
                 };
                 match t.device() {
-                    Device::Cpu => Program::Custom(kernel.clone(), t.nbytes()),
+                    Device::Null => Program::Null,
+                    Device::Disk => unreachable!(),
+                    Device::Cpu | Device::Npy => Program::Custom(kernel.clone(), t.nbytes()),
                     #[cfg(feature = "cuda")]
                     Device::Cuda => {
                         let (src, threads) = kernel.cuda(&t.0.src, &t)?;
@@ -261,7 +280,9 @@ impl Plan {
                 }
             }
             Self::Scalar(kernel, device, _inputs) => match device {
-                Device::Cpu => Program::Cpu(kernel),
+                Device::Null => Program::Null,
+                Device::Disk => unreachable!(),
+                Device::Cpu | Device::Npy => Program::Cpu(kernel),
                 #[cfg(feature = "cuda")]
                 Device::Cuda => Program::Cuda(crate::cuda::Program::new(&kernel, &_inputs)?),
             },
@@ -278,13 +299,19 @@ impl Program {
 
     pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
         Ok(Rc::new(match self {
+            Self::Null => Buffer::Null,
+            Self::DiskRange(start, len) => {
+                let Buffer::Disk(file) = inputs[0].as_ref() else {
+                    return Err("expected disk storage".into());
+                };
+                Buffer::Disk(file.slice(*start, *len)?)
+            }
             Self::Cpu(kernel) => Buffer::Cpu(Rc::new(kernel.run_cpu(inputs))),
             Self::Custom(kernel, size) => {
                 let bytes: Vec<_> = inputs
                     .iter()
                     .map(|b| match b.as_ref() {
                         Buffer::Cpu(v) => v.as_slice(),
-                        #[cfg(feature = "cuda")]
                         _ => unreachable!(),
                     })
                     .collect();
@@ -423,8 +450,7 @@ impl Kernel {
                     v[j] = match instr {
                         Instr::Load(arg, idx) => match &*inputs[arg] {
                             Buffer::Cpu(data) => dt.decode(&data[indices[idx].0 * dt.itemsize()..]),
-                            #[cfg(feature = "cuda")]
-                            Buffer::Cuda(_) => unreachable!(),
+                            _ => unreachable!(),
                         },
                         Instr::Const(c) => c,
                         Instr::Index(i) => Scalar::Int(indices[i].0 as i128),
