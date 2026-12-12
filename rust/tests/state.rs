@@ -152,3 +152,41 @@ fn cifar_records() -> Result<()> {
     assert_eq!(test.to_bytes()?, vec![106; 3072]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires PyTorch in the active Python environment"]
+fn torch_state_dicts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let status = std::process::Command::new("python")
+        .args(["-c",r#"
+import torch, sys, pathlib
+dst = pathlib.Path(sys.argv[1])
+w = torch.arange(30).reshape(5,6)
+model = torch.nn.Linear(3,2)
+model.weight.data.copy_(torch.arange(6).reshape(2,3))
+state = model.state_dict()
+state.update(long=w[1::2,::2], transpose=w.T, broadcast=w[0,1].expand(2,3), empty=w[:0], half=w.half(),
+             scalar=torch.tensor(17), bfloat=w.bfloat16(), mask=w<10)
+torch.save(state,dst/"zip.pt")
+torch.save(state,dst/"zip5.pt",pickle_protocol=5)
+torch.save(state,dst/"legacy.pt",_use_new_zipfile_serialization=False)
+"#]).arg(dir.path()).status()?;
+    assert!(status.success());
+    for name in ["zip.pt", "zip5.pt", "legacy.pt"] {
+        let state = torch_load(dir.path().join(name))?;
+        assert_eq!(state["weight"].to_vec()?, [0., 1., 2., 3., 4., 5.]);
+        assert_eq!(state["long"].to_vec_as::<i64>()?, [6, 8, 10, 18, 20, 22]);
+        assert_eq!(state["transpose"].shape(), [6, 5]);
+        assert_eq!(
+            &state["transpose"].to_vec_as::<i64>()?[..5],
+            &[0, 6, 12, 18, 24]
+        );
+        assert_eq!(state["broadcast"].to_vec_as::<i64>()?, [1; 6]);
+        assert_eq!(state["empty"].shape(), [0, 6]);
+        assert_eq!(state["half"].dtype(), DType::F16);
+        assert_eq!(state["bfloat"].dtype(), DType::BF16);
+        assert_eq!(state["mask"].dtype(), DType::Bool);
+        assert_eq!(state["scalar"].to_vec_as::<i64>()?, [17]);
+    }
+    Ok(())
+}

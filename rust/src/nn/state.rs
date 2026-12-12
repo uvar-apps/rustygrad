@@ -317,3 +317,6 @@ pub fn load_state_dict(model: &mut impl State, state: &StateDict, strict: bool) 
     }
     Ok(count)
 }
+
+mod torch;
+pub use torch::torch_load;

@@ -44,15 +44,15 @@ None
 
 ## State
 
-Found related Rust names for 10 of 11 Python entries.
+Found related Rust names for 11 of 11 Python entries.
 
 ### Unmatched
 
-`torch_load`
+None
 
 ### Related names
 
-`TensorIO`, `accept_filename`, `get_parameters`, `get_state_dict`, `load_state_dict`, `safe_load`, `safe_load_metadata`, `safe_save`, `tar_extract`, `zip_extract`
+`TensorIO`, `accept_filename`, `get_parameters`, `get_state_dict`, `load_state_dict`, `safe_load`, `safe_load_metadata`, `safe_save`, `tar_extract`, `torch_load`, `zip_extract`
 
 ## Datasets
 
