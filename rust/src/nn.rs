@@ -1,6 +1,7 @@
 //! Layers and optimizers. Parameters are ordinary tensors replaced at each step.
 pub mod datasets;
 mod layers;
+pub mod state;
 use crate::{Device, Generator, Result, Tensor};
 pub use layers::*;
 
@@ -114,6 +115,9 @@ pub struct BatchNorm {
     pub bias: Tensor,
     pub running_mean: Tensor,
     pub running_var: Tensor,
+    pub num_batches_tracked: Tensor,
+    pub affine: bool,
+    pub track_running_stats: bool,
     pub eps: f32,
     pub momentum: f32,
 }
@@ -125,6 +129,9 @@ impl BatchNorm {
             bias: Tensor::zeros([channels]).to(device),
             running_mean: Tensor::zeros([channels]).to(device),
             running_var: Tensor::ones([channels]).to(device),
+            num_batches_tracked: Tensor::from_slice(&[0i64], []).to(device),
+            affine: true,
+            track_running_stats: true,
             eps: 1e-5,
             momentum: 0.1,
         }
@@ -135,32 +142,44 @@ impl BatchNorm {
         let channels = x.shape()[1];
         assert_eq!(self.weight.shape(), &[channels]);
         shape[1] = channels;
-        let (mean, var) = if training {
+        let (mean, var) = if training || !self.track_running_stats {
             let axes: Vec<_> = (0..x.ndim() as isize).filter(|&i| i != 1).collect();
             let mean = x.mean_axes(&axes, false);
             let var = (x - mean.detach().reshape(&shape))
                 .square()
                 .mean_axes(&axes, false);
-            let n = x.numel() / channels;
-            assert!(
-                n > 1,
-                "batch normalization requires multiple samples per channel"
-            );
-            let m = self.momentum;
-            let new_mean = ((1. - m) * &self.running_mean + m * &mean).materialize()?;
-            let new_var = ((1. - m) * &self.running_var + (m * n as f32 / (n - 1) as f32) * &var)
-                .materialize()?;
-            self.running_mean = new_mean;
-            self.running_var = new_var;
+            if self.track_running_stats {
+                let n = x.numel() / channels;
+                assert!(
+                    n > 1,
+                    "batch normalization requires multiple samples per channel"
+                );
+                let m = self.momentum;
+                let new_mean = ((1. - m) * &self.running_mean + m * &mean).materialize()?;
+                let new_var = ((1. - m) * &self.running_var
+                    + (m * n as f32 / (n - 1) as f32) * &var)
+                    .materialize()?;
+                let count = (&self.num_batches_tracked + self.num_batches_tracked.scalar(1.))
+                    .materialize()?;
+                self.num_batches_tracked = count;
+                self.running_mean = new_mean;
+                self.running_var = new_var;
+            }
             (mean, var)
         } else {
             (self.running_mean.clone(), self.running_var.clone())
         };
         let y = (x - mean.reshape(&shape)) / (var + self.eps).sqrt().reshape(&shape);
-        Ok(y * self.weight.reshape(&shape) + self.bias.reshape(&shape))
+        Ok(if self.affine {
+            y * self.weight.reshape(&shape) + self.bias.reshape(&shape)
+        } else {
+            y
+        })
     }
 
-    pub fn parameters(&mut self) -> [&mut Tensor; 2] {
+    pub fn parameters(&mut self) -> impl Iterator<Item = &mut Tensor> {
         [&mut self.weight, &mut self.bias]
+            .into_iter()
+            .take(if self.affine { 2 } else { 0 })
     }
 }
