@@ -10,6 +10,8 @@ use crate::{
 };
 use std::{collections::HashMap, rc::Rc};
 
+mod gradient;
+
 type Shape = Vec<Dim>;
 
 fn product(shape: &[Dim]) -> Dim {
@@ -25,6 +27,20 @@ fn strides(shape: &[Dim]) -> Shape {
     out
 }
 
+enum Movement {
+    Permute(Vec<usize>),
+    Expand,
+    Flip(Vec<usize>),
+    Shrink(Vec<(Dim, Dim)>),
+    Pad(Vec<(Dim, Dim)>),
+    Window {
+        axis: usize,
+        width: usize,
+        step: usize,
+        dilation: usize,
+    },
+}
+
 enum Op {
     Input(usize),
     Constant(Scalar),
@@ -32,7 +48,7 @@ enum Op {
     Scalar(Dim),
     Reshape,
     Bitcast,
-    View(View<Dim>),
+    View(View<Dim>, Movement),
     Cast,
     Unary(Unary),
     Binary(Binary),
@@ -103,7 +119,7 @@ impl SymbolicTensor {
         offset: Dim,
         strides: Shape,
         valid: Vec<Option<(Dim, Dim)>>,
-        flip: &[usize],
+        movement: Movement,
     ) -> Self {
         let axes = strides
             .into_iter()
@@ -115,16 +131,19 @@ impl SymbolicTensor {
                 divisor: divisor.max(1),
                 extent: shape[i].clone().max(1),
                 stride,
-                reverse: flip.contains(&i),
+                reverse: matches!(&movement,Movement::Flip(axes) if axes.contains(&i)),
                 valid: valid.get(i).cloned().flatten(),
             })
             .collect();
         self.apply(
-            Op::View(View {
-                parent: 0,
-                offset,
-                axes,
-            }),
+            Op::View(
+                View {
+                    parent: 0,
+                    offset,
+                    axes,
+                },
+                movement,
+            ),
             shape,
         )
     }
@@ -141,7 +160,7 @@ impl SymbolicTensor {
             0.into(),
             order(&strides(self.shape())),
             vec![],
-            &[],
+            Movement::Permute(axes.to_vec()),
         )
     }
     pub fn transpose(&self, i: usize, j: usize) -> Self {
@@ -156,7 +175,7 @@ impl SymbolicTensor {
             0.into(),
             strides(self.shape()),
             vec![],
-            axes,
+            Movement::Flip(axes.to_vec()),
         )
     }
     pub fn expand(&self, shape: impl Into<Shape>) -> Self {
@@ -179,7 +198,7 @@ impl SymbolicTensor {
                 steps[i + delta] = stride;
             }
         }
-        self.view(shape, 0.into(), steps, vec![], &[])
+        self.view(shape, 0.into(), steps, vec![], Movement::Expand)
     }
     pub fn shrink(&self, ranges: &[(Dim, Dim)]) -> Self {
         assert_eq!(ranges.len(), self.shape().len());
@@ -190,7 +209,13 @@ impl SymbolicTensor {
             offset = offset + start.clone() * stride.clone();
             shape.push(end.clone() - start.clone());
         }
-        let mut x = self.view(shape, offset, steps, vec![], &[]);
+        let mut x = self.view(
+            shape,
+            offset,
+            steps,
+            vec![],
+            Movement::Shrink(ranges.to_vec()),
+        );
         for ((_, end), d) in ranges.iter().zip(self.shape()) {
             x = x.guard(end.clone(), d.clone());
         }
@@ -204,7 +229,13 @@ impl SymbolicTensor {
             shape.push(l.clone() + n.clone() + r.clone());
             valid.push(Some((l.clone(), l.clone() + n.clone())));
         }
-        self.view(shape, 0.into(), strides(self.shape()), valid, &[])
+        self.view(
+            shape,
+            0.into(),
+            strides(self.shape()),
+            valid,
+            Movement::Pad(pads.to_vec()),
+        )
     }
     pub fn cat(&self, rhs: &Self, axis: usize) -> Self {
         assert_eq!(self.shape().len(), rhs.shape().len());
@@ -408,7 +439,18 @@ impl SymbolicTensor {
         let mut steps = strides(self.shape());
         steps.push(steps[axis].clone() * dilation);
         steps[axis] = steps[axis].clone() * step;
-        self.view(shape, 0.into(), steps, vec![], &[])
+        self.view(
+            shape,
+            0.into(),
+            steps,
+            vec![],
+            Movement::Window {
+                axis,
+                width,
+                step,
+                dilation,
+            },
+        )
     }
 
     /// Grouped N-dimensional convolution with fixed channel and filter sizes.
@@ -577,7 +619,7 @@ impl Lower {
                 self.emit(&src[1], index),
                 self.emit(&src[2], index),
             ),
-            Op::View(v) => {
+            Op::View(v, _) => {
                 let view = View {
                     parent: index,
                     offset: v.offset.clone(),

@@ -352,4 +352,45 @@ mod capture {
         }
         Ok(())
     }
+
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn symbolic_backward_and_overlapping_windows() -> Result<()> {
+        let n = Variable::new("width", 3, 12);
+        let jit = DynamicJit::capture(
+            [spec([2.into(), n.dim()]), spec([n.dim(), 3.into()])],
+            |[x, y]| {
+                let p = x.matmul(&y);
+                let loss = p.binary(&p, Binary::Mul).mean(&[0, 1], false);
+                let [dx, dy] = loss.gradient([&x, &y]);
+                let w = x
+                    .flip(&[1])
+                    .pad(&[(0.into(), 0.into()), (1.into(), 2.into())])
+                    .unfold(1, 3, 2, 2);
+                let [dw] = w
+                    .binary(&w, Binary::Mul)
+                    .sum(&[0, 1, 2], false)
+                    .gradient([&x]);
+                [loss, dx, dy, dw]
+            },
+        )?;
+        for width in [3, 4, 7, 12] {
+            let x = data(&[2, width]).to(Device::Cpu);
+            let y = data(&[width, 3]).to(Device::Cpu);
+            let [loss, dx, dy, dw] = jit.run([&x.to(GPU), &y.to(GPU)])?;
+            let reference = x.matmul(&y).square().mean();
+            let [a, b] = reference.gradient([&x, &y]);
+            let [c] = x
+                .flip(&[1])
+                .pad(&[(0, 0), (1, 2)])
+                .unfold(1, 3, 2, 2)
+                .square()
+                .sum()
+                .gradient([&x]);
+            for (actual, expected) in [(loss, reference), (dx, a), (dy, b), (dw, c)] {
+                compare(&actual, &expected)?;
+            }
+        }
+        Ok(())
+    }
 }
