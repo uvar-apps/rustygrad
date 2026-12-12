@@ -69,6 +69,7 @@ fn cache_and_generation() -> Result<()> {
         for name in ["output_norm", "blk.0.attn_norm", "blk.0.ffn_norm"] {
             state.insert(format!("{name}.weight"), Tensor::ones([8]).to(device));
         }
+        let mut single = Transformer::from_state_dict(config(), state.clone())?;
         let mut model = Transformer::from_state_dict(config(), state)?;
         let ids = Tensor::from_slice(&[1i32, 2, 3, 4, 5, 6, 7, 8], [2, 4]);
         let all = model.forward(&ids, 0)?.to_vec()?;
@@ -89,6 +90,26 @@ fn cache_and_generation() -> Result<()> {
             &all,
             1e-5,
         );
+        // Rewrite the first row's suffix while resetting the second row.
+        let next = Tensor::from_slice(&[2i32, 9, 10, 3], [2, 2]);
+        let batched = model.forward_positions(&next, &[3, 0])?.to_vec()?;
+        assert_eq!(model.cached_lengths(), &[5, 2]);
+        assert_eq!(model.cached_len(), 5);
+        for (row, prefix) in [vec![1i32, 2, 3, 2, 9], vec![10, 3]].iter().enumerate() {
+            let independent = single.forward(&Tensor::from_slice(prefix, [1, prefix.len()]), 0)?;
+            close(
+                &batched[15 * row..15 * (row + 1)],
+                &independent.to_vec()?,
+                1e-5,
+            );
+        }
+        // Padding is not valid cached history.
+        assert!(model.forward_positions(&next, &[1, 3]).is_err());
+        assert!(model.forward_positions(&next, &[1, 2, 3]).is_err());
+        assert!(model.forward_positions(&next, &[]).is_err());
+        assert_eq!(model.cached_lengths(), &[5, 2]);
+        model.reset();
+        assert!(model.cached_lengths().is_empty());
         let mut sample = |chunk, temp| -> Result<Vec<u32>> {
             let mut out = vec![];
             model.generate(
@@ -144,11 +165,15 @@ sd=nn.state.get_state_dict(m)
 nn.state.safe_save(sd,sys.argv[1])
 t=Tensor([[1,2,3,4],[5,6,7,8]])
 x=m.token_embd(t).float()
-for block in m.blk: x,_,_=block(x,(0,),tokens=t)
+for block in m.blk: x,_,_=block(x,(0,0),tokens=t)
 print(*m.output(m.output_norm(x[:,-1:])).flatten().tolist())
 freqs=precompute_freqs_cis(8,3,yarn=YaRNConfig(4,1024,32,1))
 x=Tensor.arange(72).reshape(1,2,3,12).float()
 print(*apply_rope(x,freqs,True,True).flatten().tolist())
+t=Tensor([[8],[4]])
+x=m.token_embd(t).float()
+for block in m.blk: x,_,_=block(x,(4,2),tokens=t)
+print(*m.output(m.output_norm(x[:,-1:])).flatten().tolist())
 "#]).arg(&file).output()?;
     assert!(
         output.status.success(),
@@ -166,6 +191,12 @@ print(*apply_rope(x,freqs,True,True).flatten().tolist())
         let mut model = Transformer::from_state_dict(config(), state)?;
         let tokens = Tensor::from_slice(&[1i32, 2, 3, 4, 5, 6, 7, 8], [2, 4]);
         close(&model.forward(&tokens, 0)?.to_vec()?, &refs[0], 2e-4);
+        let next = Tensor::from_slice(&[8i32, 4], [2, 1]);
+        close(
+            &model.forward_positions(&next, &[4, 2])?.to_vec()?,
+            &refs[2],
+            2e-4,
+        );
         let yarn = YarnConfig {
             factor: 4.,
             orig_ctx_len: 1024,

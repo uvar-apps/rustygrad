@@ -73,7 +73,7 @@ curl -fLsS 'https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stori
 DEV=CUDA cargo run --release --features cuda --example llm -- target/llm/stories15M-q8_0.gguf "Once upon a time" 24
 ```
 
-`Transformer::forward` takes a batch of token IDs and a shared start position. It returns logits for the next token. `generate` accepts a single prompt, reuses its common prefix with the last generation and streams token IDs to a callback. `reset` releases the cache.
+`Transformer::forward` takes a batch of token IDs and a shared start position. It returns logits for the next token. Use `forward_positions` to resume each row at its own cache position. `cached_lengths` reports the valid prefix length for each row. `generate` accepts a single prompt, reuses its common prefix with the last generation and streams token IDs to a callback. `reset` releases the cache.
 
 ## Serve a chat model
 

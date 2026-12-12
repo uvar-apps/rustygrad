@@ -233,6 +233,7 @@ pub struct Transformer {
     blocks: Vec<Block>,
     freqs: Tensor,
     cache: Vec<Kv>,
+    lengths: Vec<usize>,
     cached_tokens: Vec<u32>,
 }
 
@@ -358,6 +359,7 @@ impl Transformer {
             blocks,
             freqs,
             cache: vec![],
+            lengths: vec![],
             cached_tokens: vec![],
         })
     }
@@ -366,8 +368,14 @@ impl Transformer {
     }
     pub fn reset(&mut self) {
         self.cache.clear();
+        self.lengths.clear();
         self.cached_tokens.clear();
     }
+    /// Number of valid keys per batch row. Padding is excluded.
+    pub fn cached_lengths(&self) -> &[usize] {
+        &self.lengths
+    }
+    /// Width of the cache, including any right padding for shorter rows.
     pub fn cached_len(&self) -> usize {
         self.cache.first().map_or(0, |kv| kv.key.size(2))
     }
@@ -375,23 +383,42 @@ impl Transformer {
     /// Return next-token logits [batch, vocab] for an integer [batch, time] input.
     /// Starting within the current prefix discards the cached suffix.
     pub fn forward(&mut self, tokens: &Tensor, start: usize) -> Result<Tensor> {
-        let logits = self.forward_impl(tokens, start)?;
+        self.forward_positions(tokens, &[start])
+    }
+
+    /// Continue from a common position, or choose a separate position for
+    /// each row. A row starting at zero ignores that row's previous cache.
+    pub fn forward_positions(&mut self, tokens: &Tensor, starts: &[usize]) -> Result<Tensor> {
+        let logits = self.forward_impl(tokens, starts)?;
         self.cached_tokens.clear();
         Ok(logits)
     }
 
-    fn forward_impl(&mut self, tokens: &Tensor, start: usize) -> Result<Tensor> {
+    fn forward_impl(&mut self, tokens: &Tensor, starts: &[usize]) -> Result<Tensor> {
         let c = &self.config;
         let device = self.embedding.device();
         let &[batch, time] = tokens.shape() else {
             return Err("expected [batch,time] token IDs".into());
         };
+        let start = starts
+            .iter()
+            .copied()
+            .max()
+            .ok_or("empty start positions")?;
         if !tokens.dtype().is_int()
             || batch == 0
             || time == 0
+            || (starts.len() != 1 && starts.len() != batch)
             || start > self.cached_len()
             || time > c.max_context - start
-            || (start > 0 && self.cache[0].key.size(0) != batch)
+            || (start > 0
+                && (self.lengths.len() != batch
+                    || self
+                        .lengths
+                        .iter()
+                        .enumerate()
+                        .any(|(i, &len)| starts[i % starts.len()] > len)))
+            || tokens.numel() > i32::MAX as usize
         {
             return Err("invalid token batch or cache position".into());
         }
@@ -400,12 +427,43 @@ impl Transformer {
             .lookup(&tokens.to(device))
             .float()
             .materialize()?;
-        let freqs = self.freqs.narrow(0, start, time);
-        let mask = if time == 1 && c.sliding_window == 0 {
+        let total = start + time;
+        let keys = Tensor::indices(total, device);
+        // For unequal prefixes, build one table of absolute query positions
+        // and one gather map for all K/V writes across all layers.
+        let mixed = if starts.iter().all(|&s| s == start) {
             None
         } else {
-            let keys = Tensor::indices(start + time, device);
-            let rows = keys.narrow(0, start, time).unsqueeze(1);
+            let offsets = Tensor::from_slice(
+                &starts.iter().map(|&s| s as i32).collect::<Vec<_>>(),
+                [batch, 1],
+            )
+            .to(device);
+            let positions = &offsets + Tensor::indices(time, device);
+            let local = &keys - &offsets;
+            let width = keys.constant(crate::Scalar::Int(time as i128));
+            let valid = local
+                .greater_equal(&keys.scalar(0.))
+                .bitwise_and(&local.less(&width));
+            let index = Tensor::indices(batch, device).unsqueeze(1) * width + local;
+            let writes = valid.where_cond(&index, &keys.scalar(-1.)).materialize()?;
+            let old = keys
+                .less(&offsets)
+                .reshape([batch, 1, total, 1])
+                .materialize()?;
+            Some((positions.materialize()?, writes, old))
+        };
+        let freqs = match &mixed {
+            None => self.freqs.narrow(0, start, time),
+            Some((positions, _, _)) => self.freqs.lookup(positions).materialize()?,
+        };
+        let mask = if time == 1 && c.sliding_window == 0 && mixed.is_none() {
+            None
+        } else {
+            let rows = match &mixed {
+                None => keys.narrow(0, start, time).unsqueeze(1),
+                Some((positions, _, _)) => positions.reshape([batch, 1, time, 1]),
+            };
             let causal = keys.less_equal(&rows);
             Some(if c.sliding_window == 0 {
                 causal
@@ -433,7 +491,20 @@ impl Transformer {
             let v = heads(&block.v, c.n_kv_heads);
             let append = |x: Tensor, prev: fn(&Kv) -> &Tensor| {
                 let x = x.half();
-                if start == 0 {
+                if let Some((_, writes, old)) = &mixed {
+                    let fresh = x
+                        .transpose(1, 2)
+                        .reshape([batch * time, c.n_kv_heads, c.head_dim])
+                        .lookup(writes)
+                        .transpose(1, 2);
+                    let prefix = prev(&self.cache[i]).narrow(2, 0, start).pad(&[
+                        (0, 0),
+                        (0, 0),
+                        (0, time),
+                        (0, 0),
+                    ]);
+                    old.where_cond(&prefix, &fresh).materialize()
+                } else if start == 0 {
                     x.materialize()
                 } else {
                     Tensor::cat(&[&prev(&self.cache[i]).narrow(2, 0, start), &x], 2).materialize()
@@ -467,6 +538,9 @@ impl Transformer {
         }
         let logits = logits.materialize()?;
         self.cache = cache;
+        self.lengths = (0..batch)
+            .map(|i| starts[i % starts.len()] + time)
+            .collect();
         Ok(logits)
     }
 
@@ -511,7 +585,7 @@ impl Transformer {
         for _ in 0..limit.min(self.config.max_context - prompt.len()) {
             let mut logits = None;
             for ids in input.chunks(chunk) {
-                logits = Some(self.forward_impl(&Tensor::from_slice(ids, [1, ids.len()]), pos)?);
+                logits = Some(self.forward_impl(&Tensor::from_slice(ids, [1, ids.len()]), &[pos])?);
                 self.cached_tokens.truncate(pos);
                 self.cached_tokens.extend_from_slice(ids);
                 pos += ids.len();
