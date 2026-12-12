@@ -316,15 +316,31 @@ fn compiler_controls_and_launch_search() -> Result<()> {
                 .output()?;
             let stderr = String::from_utf8_lossy(&result.stderr);
             assert!(result.status.success(), "{mode}: {stderr}");
-            // Two kernels per renderer should be tuned only on the first replay.
+            // Two kernels per renderer and one flat FP32 expression are
+            // tuned on the first replay. Verify both vector widths were tried.
+            if mode == "search" {
+                assert!(stderr.contains("CUDA tested 6 schedules"), "{stderr}");
+            }
             assert_eq!(
                 stderr.matches("CUDA tested ").count(),
-                if mode == "search" { 4 } else { 0 },
+                if mode == "search" { 5 } else { 0 },
                 "{mode}: {stderr}"
             );
         }
         return Ok(());
     };
+    // A one-element offset requires an aligned staging copy for float4.
+    let src = Tensor::from_slice(&(0..4101).map(|i| i as f32).collect::<Vec<_>>(), [4101])
+        .to(Device::Cuda)
+        .materialize()?;
+    let a = src.shrink(&[(1, 4101)]).materialize()?;
+    let jit = TinyJit::capture([&a], |[x]| Ok([&x * 2. + 1.]))?;
+    for _ in 0..2 {
+        assert_eq!(
+            jit.run([&a])?[0].to_vec()?,
+            (1..4101).map(|i| (2 * i + 1) as f32).collect::<Vec<_>>()
+        );
+    }
     for dev in [Device::Cuda, "CUDA:PTX".parse::<Target>()?.device()] {
         let x = Tensor::from_slice(&[1f32; 11 * 257], [11, 257])
             .to(dev)

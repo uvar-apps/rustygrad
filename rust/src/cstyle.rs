@@ -578,6 +578,58 @@ fn render_inner<D: Index>(
     src
 }
 
+/// Pack aligned flat inputs and results into two or four FP32 lanes per
+/// thread. Keep the scalar expression renderer's operation order and casts.
+#[cfg(feature = "cuda")]
+pub(crate) fn vectorized(k: &Kernel, inputs: &[Tensor], width: usize) -> Option<String> {
+    if !matches!(width, 2 | 4)
+        || !k.size.is_multiple_of(width)
+        || k.reduce.is_some()
+        || k.dtype != DType::F32
+        || inputs.is_empty()
+        || inputs
+            .iter()
+            .any(|x| x.dtype() != DType::F32 || x.numel() != k.size)
+        || k.code.iter().any(|&(dt, op)| {
+            dt != DType::F32
+                || !matches!(
+                    op,
+                    Instr::Load(_, 0) | Instr::Const(_) | Instr::Unary(..) | Instr::Binary(..)
+                )
+        })
+    {
+        return None;
+    }
+    let mut src = CUDA.to_owned();
+    write!(src, "KERNEL void run(float{width} *out").unwrap();
+    for i in 0..inputs.len() {
+        write!(src, ",const float{width} *in{i}").unwrap();
+    }
+    writeln!(
+        src,
+        ") {{\n  const unsigned i = BLOCK * BLOCK_SIZE + LANE;\n  if (i >= {}U) return;",
+        k.size / width
+    )
+    .unwrap();
+    for i in 0..inputs.len() {
+        writeln!(src, "  const float{width} x{i}=in{i}[i];").unwrap();
+    }
+    writeln!(src, "  float{width} result;").unwrap();
+    for lane in ['x', 'y', 'z', 'w'].into_iter().take(width) {
+        src.push_str("  {\n");
+        for (i, &(dt, op)) in k.code.iter().enumerate() {
+            let rhs = match op {
+                Instr::Load(slot, _) => format!("x{slot}.{lane}"),
+                _ => expression(op, dt, &k.code),
+            };
+            writeln!(src, "    const float v{i} = {rhs};").unwrap();
+        }
+        writeln!(src, "    result.{lane}=v{};\n  }}", k.code.len() - 1).unwrap();
+    }
+    src.push_str("  out[i]=result;\n}\n");
+    Some(src)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

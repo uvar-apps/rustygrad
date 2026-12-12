@@ -48,6 +48,20 @@ impl Launch {
             };
             Ok(Candidate(compile(target, src)?, cfg))
         };
+        let vector = |lanes: u32| -> Result<Option<Candidate>> {
+            if !optimize || target.renderer == Renderer::Ptx {
+                return Ok(None);
+            }
+            let Some(src) = crate::cstyle::vectorized(kernel, inputs, lanes as usize) else {
+                return Ok(None);
+            };
+            let cfg = LaunchConfig {
+                grid_dim: ((n / lanes).div_ceil(THREADS), 1, 1),
+                block_dim: (THREADS, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            Ok(Some(Candidate(compile(target, Source::Cuda(src))?, cfg)))
+        };
         if width == 0 {
             return Ok(Self::Fixed(candidate(parallel, THREADS)?));
         }
@@ -56,6 +70,11 @@ impl Launch {
         // uses whole warps and a power of two matching the reduction tree.
         for threads in [THREADS, 128, 64, 32] {
             choices.push(candidate(parallel, threads)?);
+        }
+        for lanes in [2, 4] {
+            if let Some(v) = vector(lanes)? {
+                choices.push(v);
+            }
         }
         if kernel.reduce.is_some() && (32..=4096).contains(&kernel.count) && n <= 65536 {
             for threads in [128, 64] {
