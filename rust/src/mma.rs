@@ -21,13 +21,24 @@ pub(crate) struct Layout {
     transposed: bool,
 }
 
+fn transpose_source(t: &Tensor) -> Option<&Tensor> {
+    let Op::Permute(p) = &t.0.op else {
+        return None;
+    };
+    let prefix = p.len().checked_sub(2)?;
+    (!t.is_realized()
+        && p[..prefix].iter().copied().eq(0..prefix)
+        && p.ends_with(&[prefix + 1, prefix]))
+    .then(|| &t.0.src[0])
+}
+
 impl Mma {
     pub fn recognize(out: &Tensor) -> Option<Self> {
         if !matches!(out.0.op, Op::Reduce(Reduce::Sum, 1)) || out.dtype() != DType::F32 {
             return None;
         }
-        // sum(-1) moves the contracted dimension to the front, after
-        // widening the product to f32. Only accept that exact permutation.
+        // sum(-1) moves the contracted dimension to the front. The
+        // product is either f32, or f16 widened to an f32 accumulator.
         let perm = &out.0.src[0];
         let Op::Permute(axes) = &perm.0.op else {
             return None;
@@ -40,22 +51,24 @@ impl Mma {
             return None;
         }
         let cast = &perm.0.src[0];
-        if !matches!(cast.0.op, Op::Cast) {
-            return None;
-        }
-        let product = &cast.0.src[0];
-        if !matches!(product.0.op, Op::Binary(Binary::Mul)) || product.dtype() != DType::F16 {
-            return None;
-        }
+        let product = match cast.0.op {
+            Op::Cast if cast.0.src[0].dtype() == DType::F16 => &cast.0.src[0],
+            #[cfg(feature = "cuda")]
+            Op::Binary(Binary::Mul) if out.device() == crate::Device::Cuda => cast,
+            _ => return None,
+        };
         let &[ref leading @ .., m, n, k] = product.shape() else {
             return None;
         };
-        if product.numel() == 0
-            || m % 16 != 0
-            || n % 8 != 0
-            || k % 8 != 0
-            || std::env::var("TC").as_deref() == Ok("0")
-        {
+        if !matches!(product.0.op, Op::Binary(Binary::Mul)) || product.numel() == 0 {
+            return None;
+        }
+        if product.dtype() == DType::F16 {
+            if m % 16 != 0 || n % 8 != 0 || k % 8 != 0 || std::env::var("TC").as_deref() == Ok("0")
+            {
+                return None;
+            }
+        } else if m < 32 || n < 32 || k < 8 || !fits_u32(leading.iter().product(), m, n, k) {
             return None;
         }
         let [a, b] = product.0.src.as_slice() else {
@@ -86,29 +99,19 @@ impl Mma {
         let shared_rhs = b.numel() == n * k;
         // Fold a final transpose into B's fragment loads. A materialized
         // [N,K] weight can be read in contiguous pairs as-is.
-        let (b, transposed) = match &b.0.op {
-            Op::Permute(order)
-                if !b.is_realized()
-                    && order[..order.len() - 2]
-                        .iter()
-                        .copied()
-                        .eq(0..order.len() - 2)
-                    && order.ends_with(&[order.len() - 1, order.len() - 2]) =>
-            {
-                let mut base = &b.0.src[0];
-                while matches!(base.0.op, Op::Reshape) && !base.is_realized() {
-                    base = &base.0.src[0];
-                }
-                if base.shape() == [k, n]
-                    && matches!(&base.0.op,Op::Permute(p) if p==&[1,0])
-                    && !base.is_realized()
-                {
-                    (&base.0.src[0], true)
-                } else {
-                    (base, false)
-                }
+        let (b, transposed) = if let Some(mut base) = transpose_source(b) {
+            while matches!(base.0.op, Op::Reshape) && !base.is_realized() {
+                base = &base.0.src[0];
             }
-            _ => (b, true),
+            if base.shape().ends_with(&[k, n])
+                && let Some(weight) = transpose_source(base)
+            {
+                (weight, true)
+            } else {
+                (base, false)
+            }
+        } else {
+            (b, true)
         };
         Some(Self {
             inputs: [a.clone(), b.clone()],
@@ -124,6 +127,14 @@ impl Mma {
     }
 }
 
+// Vectorized kernels use 32-bit element offsets. Each matrix and
+// the grid must fit independently, even for a broadcast batch.
+fn fits_u32(batch: usize, m: usize, n: usize, k: usize) -> bool {
+    [batch * m * k, batch * n * k, batch * m * n]
+        .into_iter()
+        .all(|x| u32::try_from(x).is_ok())
+}
+
 impl Layout {
     pub fn bytes(&self) -> Result<usize> {
         (self.batch * self.m * self.n)
@@ -132,7 +143,7 @@ impl Layout {
     }
 
     #[cfg(feature = "cuda")]
-    pub fn compile(self) -> Result<crate::cuda::Program> {
+    pub fn compile(self, dtype: DType) -> Result<crate::cuda::Program> {
         let Self {
             m,
             n,
@@ -144,6 +155,29 @@ impl Layout {
         } = self;
         let tiles = batch * (m / 16) * (n / 8);
         let bytes = self.bytes()?;
+        let tiled = if dtype == DType::F32 {
+            Some(include_str!("cuda/tiled_float.cu"))
+        } else if m.is_multiple_of(64)
+            && n.is_multiple_of(64)
+            && k.is_multiple_of(32)
+            && fits_u32(batch, m, n, k)
+            && crate::cuda::stream()?.context().compute_capability()? >= (7, 5)
+        {
+            Some(include_str!("cuda/tiled_mma.cu"))
+        } else {
+            None
+        };
+        if let Some(code) = tiled {
+            let src = format!(
+                "#define M {m}u\n#define N {n}u\n#define K {k}u\n#define SHARED_RHS {}\n#define TRANSPOSED {}\n{code}",
+                shared_rhs as u8, transposed as u8
+            );
+            return crate::cuda::Program::custom(
+                src,
+                batch * m.div_ceil(64) * n.div_ceil(64) * 128,
+                bytes,
+            );
+        }
         let src = format!(
             "#define M {m}ull\n#define N {n}ull\n#define K {k}ull\n#define TILES {tiles}ull\n#define SHARED_RHS {}\n#define TRANSPOSED {}\n{}",
             shared_rhs as u8,

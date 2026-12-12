@@ -55,3 +55,44 @@ fn tensor_core_float_accumulator() -> Result<()> {
     assert!(x.matmul(&y).to_vec()?.iter().all(|v| v.is_infinite()));
     Ok(())
 }
+
+#[test]
+fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
+    use rustygrad::{DType, profile};
+    for (m, n, k, half) in [(64, 128, 64, true), (65, 93, 19, false)] {
+        let input = |dims: &[usize], seed| {
+            let x = matrix(dims, seed);
+            if half { x } else { x.float() }
+        };
+        let a = input(&[2, m, k], 7);
+        let x = a.to(Device::Cuda).materialize()?;
+        for batched in [true, false] {
+            let b = if batched {
+                input(&[2, k, n], 5)
+            } else {
+                input(&[k, n], 5)
+            };
+            let expected = a.float().matmul(&b.float()).to_bytes()?;
+            let w = b.to(Device::Cuda).materialize()?;
+            let wt = b.t().to(Device::Cuda).materialize()?;
+            let jit = TinyJit::capture([&x, &w, &wt], |[u, v, t]| {
+                Ok([
+                    u.matmul_dtype(&v, DType::F32),
+                    u.matmul_dtype(&t.t(), DType::F32),
+                ])
+            })?;
+            let (outputs, trace) = profile::capture(|| jit.run([&x, &w, &wt]))?;
+            for output in outputs {
+                assert_eq!(output.to_bytes()?, expected);
+            }
+            if !half || std::env::var("TC").as_deref() != Ok("0") {
+                let label = if half { "mma_m16n8k8" } else { "matmul_f32" };
+                assert_eq!(
+                    trace.events.iter().map(|e| e.name).collect::<Vec<_>>(),
+                    [label, label]
+                );
+            }
+        }
+    }
+    Ok(())
+}

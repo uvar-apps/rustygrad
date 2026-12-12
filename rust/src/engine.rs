@@ -313,13 +313,22 @@ impl Plan {
                 },
                 *d,
             ),
-            Self::Mma(mma) => ("mma_m16n8k8", mma.inputs[0].device()),
+            Self::Mma(mma) => (
+                if mma.inputs[0].dtype() == DType::F32 {
+                    "matmul_f32"
+                } else {
+                    "mma_m16n8k8"
+                },
+                mma.inputs[0].device(),
+            ),
             Self::Custom(t) => ("custom", t.device()),
             Self::Disk(_) => ("disk_range", Device::Disk),
         };
         let executable = match self {
             #[cfg(feature = "cuda")]
-            Self::Mma(mma) if device == Device::Cuda => Executable::Cuda(mma.layout.compile()?),
+            Self::Mma(mma) if device == Device::Cuda => {
+                Executable::Cuda(mma.layout.compile(mma.inputs[0].dtype())?)
+            }
             Self::Mma(mma) => Executable::EmulateMma(mma.layout),
             Self::Disk(t) => {
                 let (start, len) = crate::storage::disk_range(&t)?;
