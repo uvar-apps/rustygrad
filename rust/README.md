@@ -8,6 +8,7 @@ Run commands from the repository root. The default CPU backend interprets tensor
 | --- | --- | --- |
 | `cuda` | NVRTC compilation and CUDA driver execution on device zero | CUDA toolkit with `nvcc` on PATH, NVRTC, NVIDIA driver |
 | `opencl` | OpenCL C compilation and execution on the first GPU | OpenCL loader and GPU driver with fp64 support for compact float conversion |
+| `webgpu` | WGSL compute shaders on the high-performance Vulkan adapter | A hardware Vulkan driver. The complete WebGPU tests require native wgpu extensions for 64-bit integers and doubles. |
 | `clang` | Parallel native CPU kernels when `RUSTYGRAD_CPU=clang` | Clang on PATH and a host that supports shared libraries |
 | `hevc` | Annex B video decoding to NV12 with FFmpeg | FFmpeg development libraries, pkg-config and libclang. CUDA decoding also needs CUVID support in FFmpeg and the NVIDIA driver |
 
@@ -19,10 +20,11 @@ Use a current stable Rust toolchain with the 2024 edition. These commands train 
 cargo run --release --example xor
 DEV=CUDA cargo run --release --features cuda --example xor
 DEV=CL cargo run --release --features opencl --example xor
+DEV=WEBGPU cargo run --release --features webgpu --example xor
 RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 ```
 
-Set `DEBUG=4` to print CUDA C when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. An explicit CUDA request fails if the backend is unavailable.
+Set `DEBUG=4` to print CUDA C or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
 
 ## Train on MNIST
 
@@ -77,7 +79,7 @@ fn main() -> Result<()> {
 | --- | --- |
 | [tensor.rs](src/tensor.rs), [conv.rs](src/conv.rs) | Construct immutable graphs. Express matrix products, sliding windows, grouped convolution and pooling through views, arithmetic and reductions. |
 | [autograd.rs](src/autograd.rs) | Build a reverse graph, accumulating shared paths and summing broadcast gradients back to each input shape. |
-| [engine.rs](src/engine.rs), [cstyle.rs](src/cstyle.rs) | Lower graph operations to scalar instructions. Interpret the instructions or emit C for Clang, CUDA or OpenCL. |
+| [engine.rs](src/engine.rs), [cstyle.rs](src/cstyle.rs) | Lower graph operations to scalar instructions. Interpret the instructions or emit C for Clang, CUDA or OpenCL. [WebGPU](src/webgpu.rs) uses the [WGSL renderer](src/webgpu/wgsl.rs). |
 | [jit.rs](src/jit.rs), [symbolic.rs](src/symbolic.rs) | Export, compile and replay pure computations. Keep changing weights in the input list. A closure captures other weights once per specialization. |
 | [multi.rs](src/multi.rs) | Partition or replicate a tensor across devices and combine local reductions. |
 | [nn](src/nn.rs), [optimizers](src/nn/optim.rs) | Build layers and update parameters. Use an optimizer's `capture` method for compiled training with reusable moment buffers. |
@@ -107,7 +109,7 @@ The [live ONNX tests](tests/onnx.rs) generate local fixtures and use Python ONNX
 
 ## Verify
 
-The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies, PyTorch, `onnx` and `onnxruntime` before running the live comparisons. The all-features command also requires both GPU APIs, FFmpeg with libx265 and the development tools listed above.
+The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies, PyTorch, `onnx` and `onnxruntime` before running the live comparisons. The all-features command also requires CUDA, OpenCL and Vulkan, FFmpeg with libx265 and the development tools listed above.
 
 ```sh
 cargo test -- --test-threads=12
@@ -119,4 +121,4 @@ cargo clippy --all-targets --all-features -- -D warnings
 python -m rust.inventory
 ```
 
-The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/reference.py) on the corresponding device. They compare shapes, seeded values, forward outputs, gradients and optimizer updates. For CPU comparisons alone use `cargo test --test parity -- --ignored --test-threads=12`. [GGUF tests](tests/gguf.rs) compare all 22 quantization formats against the Python CPU implementation. The IQ lookup data is checked in. Regenerate it with `python -m rust.ggml_tables` if the upstream constants change.
+The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/reference.py) on the corresponding device for CPU, CUDA and OpenCL. The WebGPU test uses Python CPU as its reference. They compare shapes, seeded values, forward outputs, gradients and optimizer updates. For CPU comparisons alone use `cargo test --test parity -- --ignored --test-threads=12`. [GGUF tests](tests/gguf.rs) compare all 22 quantization formats against the Python CPU implementation. The IQ lookup data is checked in. Regenerate it with `python -m rust.ggml_tables` if the upstream constants change.

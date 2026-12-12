@@ -54,6 +54,8 @@ fn python_onnx() -> Result<()> {
             Device::Cuda,
             #[cfg(feature = "opencl")]
             Device::Cl,
+            #[cfg(feature = "webgpu")]
+            Device::WebGpu,
         ] {
             let model = OnnxRunner::new(&path, device)?;
             assert!(matches!(model.opset, 18 | 20 | 23));

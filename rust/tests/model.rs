@@ -31,6 +31,8 @@ fn devices() -> Vec<Device> {
         Device::Cuda,
         #[cfg(feature = "opencl")]
         Device::Cl,
+        #[cfg(feature = "webgpu")]
+        Device::WebGpu,
     ]
 }
 fn close(x: &[f32], reference: &[f32], tol: f32) {

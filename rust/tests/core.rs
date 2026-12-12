@@ -61,6 +61,8 @@ fn devices() -> impl Iterator<Item = Device> {
         Device::Cuda,
         #[cfg(feature = "opencl")]
         Device::Cl,
+        #[cfg(feature = "webgpu")]
+        Device::WebGpu,
     ]
     .into_iter()
 }

@@ -14,6 +14,8 @@ fn compare(device: Device) -> Result<()> {
             "DEV",
             match device {
                 Device::Cpu => "CPU",
+                #[cfg(feature = "webgpu")]
+                Device::WebGpu => "CPU",
                 #[cfg(feature = "opencl")]
                 Device::Cl => "CL",
                 _ => "CUDA",
@@ -260,4 +262,11 @@ fn python_cuda() -> Result<()> {
 #[ignore = "runs Python tinygrad and Rust on OpenCL"]
 fn python_opencl() -> Result<()> {
     compare(Device::Cl)
+}
+
+#[cfg(feature = "webgpu")]
+#[test]
+#[ignore = "compares Rust WebGPU against Python tinygrad CPU"]
+fn python_webgpu() -> Result<()> {
+    compare(Device::WebGpu)
 }

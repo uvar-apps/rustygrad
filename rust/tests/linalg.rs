@@ -7,6 +7,8 @@ fn devices() -> Vec<Device> {
         Device::Cuda,
         #[cfg(feature = "opencl")]
         Device::Cl,
+        #[cfg(feature = "webgpu")]
+        Device::WebGpu,
     ]
 }
 

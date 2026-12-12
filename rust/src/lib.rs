@@ -40,6 +40,8 @@ mod symbolic;
 pub use symbolic::{Bindings, Bound, Dim, InputSpec, SymbolicJit, Variable};
 mod tensor;
 mod training;
+#[cfg(feature = "webgpu")]
+pub mod webgpu;
 pub use training::{Attention, Reduction};
 
 pub use autograd::Gradients;
@@ -64,6 +66,8 @@ pub enum Device {
     Cl,
     #[cfg(feature = "cuda")]
     Cuda,
+    #[cfg(feature = "webgpu")]
+    WebGpu,
 }
 
 impl Device {
@@ -74,12 +78,14 @@ impl Device {
             Ok(name) if name == "CPU" => Ok(Self::Cpu),
             #[cfg(feature = "opencl")]
             Ok(name) if name == "CL" => Ok(Self::Cl),
+            #[cfg(feature="webgpu")]
+            Ok(name) if name == "WEBGPU" => Ok(Self::WebGpu),
             Ok(name) if name == "NULL" => Ok(Self::Null),
             Ok(name) if name == "NPY" => Ok(Self::Npy),
             #[cfg(feature = "cuda")]
             Ok(name) if name == "CUDA" => Ok(Self::Cuda),
             _ => Err(
-                "use DEV=CPU, NPY, NULL, CL with --features opencl, or CUDA with --features cuda"
+                "use DEV=CPU, NPY, NULL, or enable the opencl, cuda or webgpu feature for CL, CUDA or WEBGPU"
                     .into(),
             ),
         }

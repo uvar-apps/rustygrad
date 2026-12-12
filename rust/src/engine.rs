@@ -10,6 +10,8 @@ pub(crate) enum Buffer {
     Cpu(Rc<Vec<u8>>),
     Disk(crate::storage::Disk),
     Null,
+    #[cfg(feature = "webgpu")]
+    WebGpu(crate::webgpu::Allocation),
     #[cfg(feature = "opencl")]
     Cl(crate::opencl::Allocation),
     #[cfg(feature = "cuda")]
@@ -22,6 +24,8 @@ impl Buffer {
             Self::Cpu(data) => Ok(data.as_ref().clone()),
             Self::Disk(d) => d.read(),
             Self::Null => Err("NULL has no readable storage".into()),
+            #[cfg(feature = "webgpu")]
+            Self::WebGpu(data) => data.read(),
             #[cfg(feature = "opencl")]
             Self::Cl(data) => data.read(),
             #[cfg(feature = "cuda")]
@@ -37,6 +41,11 @@ impl Buffer {
             },
             Device::Disk => Ok(Self::Disk(crate::storage::Disk::temporary(&self.read()?)?)),
             Device::Null => Ok(Self::Null),
+            #[cfg(feature = "webgpu")]
+            Device::WebGpu => Ok(Self::WebGpu(match self {
+                Self::Cpu(data) => crate::webgpu::Allocation::upload(data)?,
+                _ => crate::webgpu::Allocation::upload(&self.read()?)?,
+            })),
             #[cfg(feature = "opencl")]
             Device::Cl => Ok(Self::Cl(match self {
                 Self::Cpu(data) => crate::opencl::Allocation::upload(data)?,
@@ -240,6 +249,8 @@ pub(crate) enum Program {
     DiskRange(usize, usize),
     Null,
     Custom(Rc<dyn crate::CustomKernel>, usize),
+    #[cfg(feature = "webgpu")]
+    WebGpu(crate::webgpu::Program),
     #[cfg(feature = "opencl")]
     Cl(crate::opencl::Program),
     #[cfg(feature = "cuda")]
@@ -286,6 +297,11 @@ impl Plan {
                     Device::Null => Program::Null,
                     Device::Disk => unreachable!(),
                     Device::Cpu | Device::Npy => Program::Custom(kernel.clone(), t.nbytes()),
+                    #[cfg(feature = "webgpu")]
+                    Device::WebGpu => {
+                        let (src, threads) = kernel.webgpu(&t.0.src, &t)?;
+                        Program::WebGpu(crate::webgpu::Program::custom(src, threads, t.nbytes())?)
+                    }
                     #[cfg(feature = "opencl")]
                     Device::Cl => {
                         let (src, threads) = kernel.opencl(&t.0.src, &t)?;
@@ -311,6 +327,8 @@ impl Plan {
                     Program::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
                 }
                 Device::Cpu | Device::Npy => Program::Cpu(kernel),
+                #[cfg(feature = "webgpu")]
+                Device::WebGpu => Program::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?),
                 #[cfg(feature = "opencl")]
                 Device::Cl => Program::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
                 #[cfg(feature = "cuda")]
@@ -351,6 +369,8 @@ impl Program {
                 kernel.cpu(&bytes, &mut output)?;
                 Buffer::Cpu(Rc::new(output))
             }
+            #[cfg(feature = "webgpu")]
+            Self::WebGpu(program) => Buffer::WebGpu(program.run(inputs)?),
             #[cfg(feature = "opencl")]
             Self::Cl(program) => Buffer::Cl(program.run(inputs)?),
             #[cfg(feature = "cuda")]

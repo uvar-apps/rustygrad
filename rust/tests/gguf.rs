@@ -31,6 +31,8 @@ for ty,(n,width) in _GGML_QUANT.items():
         Device::Cuda,
         #[cfg(feature = "opencl")]
         Device::Cl,
+        #[cfg(feature = "webgpu")]
+        Device::WebGpu,
     ];
     for line in String::from_utf8(reference.stdout)?.lines() {
         let mut parts = line.split_whitespace();

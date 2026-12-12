@@ -145,9 +145,9 @@ impl Tensor {
     }
     pub fn isinf(&self) -> Self {
         if self.is_floating_point() {
-            self.double()
-                .abs()
-                .equal(&self.double().scalar(f32::INFINITY))
+            // All supported compact floats widen exactly to f32.
+            let x = self.cast(self.dtype().promote(crate::DType::F32));
+            x.abs().equal(&x.scalar(f32::INFINITY))
         } else {
             self.zeros_like().bool()
         }

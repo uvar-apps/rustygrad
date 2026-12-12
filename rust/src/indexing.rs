@@ -352,6 +352,42 @@ unsafe impl crate::CustomKernel for Lookup {
         }
         Ok(())
     }
+    #[cfg(feature = "webgpu")]
+    fn webgpu(&self, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
+        let width = u32::try_from(self.width.max(1))?;
+        let rows = u32::try_from(self.rows)?;
+        let bytes = u32::try_from(output.nbytes())?;
+        let words = (bytes as usize).div_ceil(4);
+        if inputs[0].nbytes() > u32::MAX as usize {
+            return Err("WebGPU table too large".into());
+        }
+        Ok((
+            format!(
+                r#"
+@group(0) @binding(0) var<storage,read_write> dst:array<u32>;
+@group(0) @binding(1) var<storage,read> table:array<u32>;
+@group(0) @binding(2) var<storage,read> ids:array<u32>;
+@compute @workgroup_size(64) fn run(@builtin(global_invocation_id) tid:vec3u){{
+    let word=tid.x+tid.y*4194240u;
+    if(word>={words}u){{return;}}
+    var packed=0u;
+    for(var lane=0u;lane<4u;lane++){{
+        let i=word*4u+lane;
+        if(i<{bytes}u){{
+            let row=ids[i/{width}u];
+            if(row<{rows}u){{
+                let byte=row*{width}u+i%{width}u;
+                let v=(table[byte/4u]>>((byte%4u)*8u))&255u;
+                packed=packed|(v<<(lane*8u));
+            }}
+        }}
+    }}
+    dst[word]=packed;
+}}"#
+            ),
+            words,
+        ))
+    }
     fn backward(&self, inputs: &[Tensor], g: &Tensor) -> Vec<Option<Tensor>> {
         let n = inputs[1].numel();
         let width = crate::tensor::numel(&inputs[0].shape()[1..]);

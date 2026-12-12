@@ -18,6 +18,11 @@ pub unsafe trait CustomKernel: std::fmt::Debug {
     fn opencl(&self, _inputs: &[Tensor], _output: &Tensor) -> Result<(String, usize)> {
         Err("custom kernel has no OpenCL implementation".into())
     }
+    /// WGSL entry point `run` uses 64 lanes, output binding 0 and read-only
+    /// inputs at bindings 1..N. Return the source and invocation count.
+    fn webgpu(&self, _inputs: &[Tensor], _output: &Tensor) -> Result<(String, usize)> {
+        Err("custom kernel has no WebGPU implementation".into())
+    }
     fn backward(&self, inputs: &[Tensor], _gradient: &Tensor) -> Vec<Option<Tensor>> {
         vec![None; inputs.len()]
     }
@@ -68,6 +73,20 @@ unsafe impl CustomKernel for Sponge {
             }
         });
         Ok(())
+    }
+
+    #[cfg(feature = "webgpu")]
+    fn webgpu(&self, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
+        if inputs[0].nbytes() > (u32::MAX as usize) - self.rate
+            || output.nbytes() > u32::MAX as usize
+        {
+            return Err("WebGPU hash input or output too large".into());
+        }
+        let constants = format!(
+            "const ROWS={}u;const WIDTH={}u;const DOMAIN={}u;const RATE={}u;const DIGEST={}u;\n",
+            self.rows, self.width, self.domain, self.rate, self.digest
+        );
+        Ok((constants + include_str!("webgpu/keccak.wgsl"), self.rows))
     }
 
     #[cfg(feature = "cuda")]
