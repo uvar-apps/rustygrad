@@ -277,3 +277,16 @@ fn python_webgpu() -> Result<()> {
 fn python_interpreter() -> Result<()> {
     compare(Device::Python(rustygrad::PythonTarget::Generic))
 }
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires Python tinygrad and CUDA"]
+fn python_cuda_ptx() -> Result<()> {
+    compare("CUDA:PTX".parse::<rustygrad::cuda::Target>()?.device())
+}
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires Python tinygrad, CUDA and nvcc"]
+fn python_cuda_nvcc() -> Result<()> {
+    compare("CUDA:NVCC".parse::<rustygrad::cuda::Target>()?.device())
+}

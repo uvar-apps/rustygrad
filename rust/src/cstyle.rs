@@ -170,7 +170,7 @@ fn expression(instr: Instr, dt: DType, code: &[(DType, Instr)]) -> String {
 
 // Prove that the iteration space, the final loop increment and every
 // intermediate address fit. A small slice can index a much larger buffer.
-fn narrow_indices(k: &Kernel) -> bool {
+pub(crate) fn narrow_indices(k: &Kernel) -> bool {
     let limit = u32::MAX as usize;
     k.size.saturating_mul(k.count.max(1)) <= limit - THREADS as usize
         && k.views.iter().all(|view| {

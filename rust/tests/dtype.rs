@@ -7,6 +7,11 @@ fn devices() -> impl Iterator<Item = Device> {
         Device::Python(rustygrad::PythonTarget::Generic),
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "cuda")]
+        "CUDA:PTX"
+            .parse::<rustygrad::cuda::Target>()
+            .unwrap()
+            .device(),
         #[cfg(feature = "opencl")]
         Device::Cl,
         #[cfg(feature = "webgpu")]

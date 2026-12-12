@@ -7,50 +7,19 @@ pub use queue::{Queue, Signal, Timestamp};
 pub use runtime::{DeviceInfo, Renderer, Target, device_count};
 mod fusion;
 pub(crate) use fusion::Fusion;
-use std::collections::HashMap;
+mod compiler;
+mod ptx;
+pub use compiler::{Arg, Kernel, disassemble};
+use compiler::{Source, compile};
+pub use cudarc::driver::LaunchConfig;
 use std::rc::Rc;
-use std::sync::{LazyLock, Mutex};
 
-use cudarc::driver::{CudaFunction, LaunchConfig, PushKernelArg};
-use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+use cudarc::driver::{CudaFunction, PushKernelArg};
 
-use crate::engine::{Buffer, Kernel};
+use crate::engine::{Buffer, Kernel as ScalarKernel};
 use crate::{Result, Tensor};
 
 use crate::cstyle::{CUDA, THREADS, render};
-
-fn compile(target: Target, src: String) -> Result<CudaFunction> {
-    static CACHE: LazyLock<Mutex<HashMap<(Target, String), CudaFunction>>> =
-        LazyLock::new(Default::default);
-    let mut cache = CACHE.lock().unwrap();
-    let key = (target, src);
-    if let Some(f) = cache.get(&key) {
-        return Ok(f.clone());
-    }
-    let src = &key.1;
-    let ctx = target.compute()?.context();
-    let (major, minor) = ctx.compute_capability()?;
-    let opts = CompileOptions {
-        options: vec![format!("--gpu-architecture=compute_{major}{minor}")],
-        ..Default::default()
-    };
-    if std::env::var("DEBUG")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0)
-        >= 4
-    {
-        eprintln!("{src}");
-    }
-    let ptx = compile_ptx_with_opts(&src, opts)?;
-    let f = ctx.load_module(ptx)?.load_function("run")?;
-    // Bound module residency for programs that continually change shapes.
-    if cache.len() >= 256 {
-        cache.clear();
-    }
-    cache.insert(key, f.clone());
-    Ok(f)
-}
 
 pub(crate) struct Program {
     target: Target,
@@ -77,12 +46,12 @@ impl Program {
         };
         Ok(Self {
             target,
-            launch: Some((compile(target, src)?, cfg)),
+            launch: Some((compile(target, Source::Cuda(src))?, cfg)),
             size,
         })
     }
 
-    pub fn new(target: Target, kernel: &Kernel, inputs: &[Tensor]) -> Result<Self> {
+    pub fn new(target: Target, kernel: &ScalarKernel, inputs: &[Tensor]) -> Result<Self> {
         if kernel.size == 0 {
             return Ok(Self {
                 target,
@@ -97,7 +66,15 @@ impl Program {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        let func = compile(target, render(kernel, parallel, inputs, CUDA, false))?;
+        let generated = if target.renderer == Renderer::Ptx {
+            ptx::render(kernel, parallel, inputs.len())
+        } else {
+            None
+        };
+        let src = generated
+            .map(Source::Ptx)
+            .unwrap_or_else(|| Source::Cuda(render(kernel, parallel, inputs, CUDA, false)));
+        let func = compile(target, src)?;
         Ok(Self {
             target,
             launch: Some((func, cfg)),

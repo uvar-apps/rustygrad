@@ -134,3 +134,51 @@ fn native_stream_signals_and_timestamps() -> Result<()> {
     t.synchronize_queue(Copy)?;
     Ok(())
 }
+
+#[test]
+fn cuda_compilers_and_native_3d_launch() -> Result<()> {
+    use cuda::{Arg, LaunchConfig, Renderer};
+    let src = r#"
+    extern "C" __global__ void emit(float *out, unsigned n, float factor) {
+        extern __shared__ float scratch[];
+        unsigned t=(threadIdx.z*blockDim.y+threadIdx.y)*blockDim.x+threadIdx.x;
+        unsigned i=((blockIdx.z*gridDim.y+blockIdx.y)*gridDim.x+blockIdx.x)*8+t;
+        scratch[t]=factor*i;
+        __syncthreads();
+        if(i<n) out[i]=scratch[t];
+    }"#;
+    let config = LaunchConfig {
+        grid_dim: (2, 3, 2),
+        block_dim: (2, 2, 2),
+        shared_mem_bytes: 32,
+    };
+    for renderer in [Renderer::Nvrtc, Renderer::Nvcc] {
+        let t = Target {
+            ordinal: 0,
+            renderer,
+        };
+        let ptx = t.compile_cuda(src)?;
+        let code = t.assemble(&ptx)?;
+        assert!(cuda::disassemble(&code)?.contains("emit"));
+        let f = t.load_ptx(&ptx, "emit")?;
+        // SAFETY: the image was produced by the local CUDA assembler.
+        let g = unsafe { t.load_cubin(&code, "emit")? };
+        for kernel in [f, g] {
+            let buf = CudaBuffer::zeros(t, 96 * 4)?;
+            // SAFETY: 96 lanes, one initialized float per lane and 32 bytes per block.
+            unsafe {
+                kernel.launch(config, &[Arg::Buffer(&buf), Arg::U32(96), Arg::F32(1.5)])?;
+            }
+            let x = Tensor::from_cuda_buffer(buf, [96], DType::F32)?;
+            assert_eq!(
+                x.to_vec()?,
+                (0..96).map(|i| i as f32 * 1.5).collect::<Vec<_>>()
+            );
+        }
+        let x = Tensor::from([1., -2., 3.]).to(t.device());
+        assert_eq!(x.square().sum().item()?, 14.);
+        assert!(t.load_ptx(&ptx, "other").is_err());
+        assert!(t.compile_cuda("broken program").is_err());
+    }
+    Ok(())
+}
