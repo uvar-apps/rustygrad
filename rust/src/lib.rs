@@ -10,8 +10,10 @@
 //! ```
 
 mod autograd;
+#[cfg(feature = "clang")]
+mod clang;
 mod conv;
-#[cfg(any(feature = "cuda", feature = "opencl"))]
+#[cfg(any(feature = "cuda", feature = "opencl", feature = "clang"))]
 mod cstyle;
 #[cfg(feature = "cuda")]
 mod cuda;

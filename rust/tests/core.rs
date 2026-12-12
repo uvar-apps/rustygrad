@@ -392,3 +392,16 @@ fn exported_externs_and_parameter_calls() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn large_parallel_outputs_have_disjoint_ranges() -> Result<()> {
+    for device in devices() {
+        let t = Tensor::arange(257 * 1025).to(device);
+        let result = (&t + &t).reshape([257, 1025]).sum_axis(1, false);
+        let expect: Vec<i32> = (0..257).map(|i| 2 * 1025 * (1025 * i + 512)).collect();
+        assert_eq!(result.to_vec_as::<i32>()?, expect);
+        let flat = (&t + &t).to_vec_as::<i32>()?;
+        assert!(flat.iter().enumerate().all(|(i, &v)| v == 2 * i as i32));
+    }
+    Ok(())
+}

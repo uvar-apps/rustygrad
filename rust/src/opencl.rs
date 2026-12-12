@@ -118,7 +118,7 @@ impl Program {
             .size
             .checked_mul(k.dtype.itemsize())
             .ok_or("output too large")?;
-        Self::compile(render(k, parallel, inputs, OPENCL), n, local, bytes)
+        Self::compile(render(k, parallel, inputs, OPENCL, false), n, local, bytes)
     }
 
     pub fn compile(src: String, threads: usize, local: usize, bytes: usize) -> Result<Self> {

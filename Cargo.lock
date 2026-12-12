@@ -853,6 +853,7 @@ dependencies = [
  "ffmpeg-next",
  "flate2",
  "keccak",
+ "libloading 0.8.9",
  "ndarray",
  "ndarray-npy",
  "opencl3",

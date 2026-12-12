@@ -168,7 +168,13 @@ fn expression(instr: Instr, dt: DType, code: &[(DType, Instr)]) -> String {
     round(dt, expr)
 }
 
-pub(crate) fn render(kernel: &Kernel, parallel: bool, inputs: &[Tensor], header: &str) -> String {
+pub(crate) fn render(
+    kernel: &Kernel,
+    parallel: bool,
+    inputs: &[Tensor],
+    header: &str,
+    host: bool,
+) -> String {
     let dt = kernel.dtype;
     let ty = value_type(dt);
     let mut src = header.to_owned();
@@ -182,16 +188,42 @@ pub(crate) fn render(kernel: &Kernel, parallel: bool, inputs: &[Tensor], header:
     if kernel.code.iter().any(|(dt, _)| dt.compact().is_some()) || dt.compact().is_some() {
         src.push_str(include_str!("compact.cuh"));
     }
-    write!(src, "KERNEL void run(GLOBAL {} *out", storage_type(dt)).unwrap();
-    for (i, input) in inputs.iter().enumerate() {
-        write!(src, ", GLOBAL const {} *in{i}", storage_type(input.dtype())).unwrap();
-    }
-    src.push_str(") {\n  typedef u64 idx;\n  const idx tid = LANE;\n");
-    if parallel {
-        src.push_str("  const idx gid = BLOCK;\n");
+    if host {
+        assert!(!parallel);
+        src.push_str("void run(unsigned char *dest, const unsigned char *const *inputs, u64 start, u64 end) {\n  typedef u64 idx;\n");
+        writeln!(
+            src,
+            "  typedef {} output_t __attribute__((aligned(1),may_alias));",
+            storage_type(dt)
+        )
+        .unwrap();
+        src.push_str("  output_t *out = (output_t *)dest;\n");
+        for (i, input) in inputs.iter().enumerate() {
+            writeln!(
+                src,
+                "  typedef {} input{i}_t __attribute__((aligned(1),may_alias));",
+                storage_type(input.dtype())
+            )
+            .unwrap();
+            writeln!(
+                src,
+                "  const input{i}_t *in{i} = (const input{i}_t *)inputs[{i}];"
+            )
+            .unwrap();
+        }
+        src.push_str("  for (idx gid=start; gid<end; ++gid) {\n");
     } else {
-        src.push_str("  const idx gid = (idx)BLOCK * BLOCK_SIZE + tid;\n");
-        writeln!(src, "  if (gid >= {}ULL) return;", kernel.size).unwrap();
+        write!(src, "KERNEL void run(GLOBAL {} *out", storage_type(dt)).unwrap();
+        for (i, input) in inputs.iter().enumerate() {
+            write!(src, ", GLOBAL const {} *in{i}", storage_type(input.dtype())).unwrap();
+        }
+        src.push_str(") {\n  typedef u64 idx;\n  const idx tid = LANE;\n");
+        if parallel {
+            src.push_str("  const idx gid = BLOCK;\n");
+        } else {
+            src.push_str("  const idx gid = (idx)BLOCK * BLOCK_SIZE + tid;\n");
+            writeln!(src, "  if (gid >= {}ULL) return;", kernel.size).unwrap();
+        }
     }
     let init = kernel.reduce.map_or(Scalar::Int(0), |op| op.identity(dt));
     writeln!(src, "  {ty} acc = {};", literal(init, dt)).unwrap();
@@ -275,7 +307,11 @@ pub(crate) fn render(kernel: &Kernel, parallel: bool, inputs: &[Tensor], header:
         )
         .unwrap();
     } else {
-        writeln!(src, "  out[gid] = {};", convert(dt, "pack", "acc".into())).unwrap();
+        let out = if host { "out[gid-start]" } else { "out[gid]" };
+        writeln!(src, "  {out} = {};", convert(dt, "pack", "acc".into())).unwrap();
+        if host {
+            src.push_str("  }\n");
+        }
     }
     src.push_str("}\n");
     src

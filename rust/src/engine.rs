@@ -235,6 +235,8 @@ impl Lowering {
 
 pub(crate) enum Program {
     Cpu(Kernel),
+    #[cfg(feature = "clang")]
+    Clang(crate::clang::Program),
     DiskRange(usize, usize),
     Null,
     Custom(Rc<dyn crate::CustomKernel>, usize),
@@ -304,6 +306,10 @@ impl Plan {
             Self::Scalar(kernel, device, _inputs) => match device {
                 Device::Null => Program::Null,
                 Device::Disk => unreachable!(),
+                #[cfg(feature = "clang")]
+                Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
+                    Program::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
+                }
                 Device::Cpu | Device::Npy => Program::Cpu(kernel),
                 #[cfg(feature = "opencl")]
                 Device::Cl => Program::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
@@ -330,6 +336,8 @@ impl Program {
                 };
                 Buffer::Disk(file.slice(*start, *len)?)
             }
+            #[cfg(feature = "clang")]
+            Self::Clang(program) => Buffer::Cpu(Rc::new(program.run(inputs)?)),
             Self::Cpu(kernel) => Buffer::Cpu(Rc::new(kernel.run_cpu(inputs))),
             Self::Custom(kernel, size) => {
                 let bytes: Vec<_> = inputs

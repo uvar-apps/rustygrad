@@ -95,7 +95,7 @@ impl Program {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        let func = compile(render(kernel, parallel, inputs, CUDA))?;
+        let func = compile(render(kernel, parallel, inputs, CUDA, false))?;
         Ok(Self {
             launch: Some((func, cfg)),
             size: kernel
