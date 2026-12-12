@@ -1,0 +1,50 @@
+//! Lazy f32 tensor graphs, differentiation and execution on CPU or CUDA.
+//!
+//! ```
+//! use rustygrad::Tensor;
+//! let x = Tensor::from([1., 2., 3.]);
+//! let loss = x.square().sum();
+//! let [dx] = loss.gradient([&x]);
+//! assert_eq!(dx.to_vec()?, [2., 4., 6.]);
+//! # Ok::<(), rustygrad::Error>(())
+//! ```
+
+mod autograd;
+mod conv;
+#[cfg(feature = "cuda")]
+mod cuda;
+mod engine;
+mod jit;
+pub mod nn;
+mod rng;
+mod tensor;
+
+pub use autograd::Gradients;
+pub use conv::Conv2dOptions;
+pub use jit::TinyJit;
+pub use rng::Generator;
+pub use tensor::Tensor;
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Device {
+    #[default]
+    Cpu,
+    #[cfg(feature = "cuda")]
+    Cuda,
+}
+
+impl Device {
+    /// Select CPU by default or respect an explicit DEV setting.
+    pub fn from_env() -> Result<Self> {
+        match std::env::var("DEV") {
+            Err(std::env::VarError::NotPresent) => Ok(Self::Cpu),
+            Ok(name) if name == "CPU" => Ok(Self::Cpu),
+            #[cfg(feature = "cuda")]
+            Ok(name) if name == "CUDA" => Ok(Self::Cuda),
+            _ => Err("use DEV=CPU, or DEV=CUDA with --features cuda".into()),
+        }
+    }
+}

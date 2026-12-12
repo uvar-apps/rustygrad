@@ -1,0 +1,129 @@
+//! Optional live comparison with the Python implementation in this checkout.
+use std::process::Command;
+
+use rustygrad::{
+    Conv2dOptions, Device, Generator, Result, Tensor,
+    nn::{Adam, BatchNorm, Linear},
+};
+
+fn compare(device: Device) -> Result<()> {
+    let reference = Command::new("python")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .args(["-m", "rust.tests.reference"])
+        .env("DEV", if device == Device::Cpu { "CPU" } else { "CUDA" })
+        .env("DEBUG", "0")
+        .output()?;
+    assert!(
+        reference.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reference.stderr)
+    );
+    let stdout = String::from_utf8(reference.stdout)?;
+    let mut lines = stdout.lines();
+    let mut check = |name: &str, tensor: &Tensor| -> Result<()> {
+        let mut fields = lines
+            .next()
+            .expect("missing reference output")
+            .split_whitespace();
+        assert_eq!(fields.next(), Some(name));
+        let shape = fields.next().unwrap();
+        let expected_shape = if shape == "-" {
+            vec![]
+        } else {
+            shape
+                .split(',')
+                .map(|s| s.parse().unwrap())
+                .collect::<Vec<usize>>()
+        };
+        assert_eq!(tensor.shape(), expected_shape, "{name}");
+        assert_eq!(tensor.device(), device);
+        let data = tensor.to_vec()?;
+        assert_eq!(data.len(), fields.clone().count(), "{name}");
+        for (i, (actual, value)) in data.iter().zip(fields).enumerate() {
+            let expected: f32 = value.parse()?;
+            let tolerance = if name.starts_with("random") {
+                0.
+            } else {
+                2e-5 * (1. + expected.abs())
+            };
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "{name}[{i}] Rust {actual}, Python {expected}"
+            );
+        }
+        Ok(())
+    };
+
+    let mut rng = Generator::new(42);
+    check("random_even", &rng.rand([2, 3]).to(device))?;
+    check("random_odd", &rng.rand([5]).to(device))?;
+    let a = rng.rand([2, 1, 3, 4]).to(device);
+    let b = rng.rand([1, 5, 4, 2]).to(device);
+    let y = a.matmul(&b);
+    check("batched_product", &y)?;
+    let [da, db] = y.sin().mean().gradient([&a, &b]);
+    check("da", &da)?;
+    check("db", &db)?;
+
+    let x = rng.rand([2, 4, 5, 7]).to(device);
+    let w = rng.rand([4, 2, 2, 3]).to(device);
+    let bias = rng.rand([4]).to(device);
+    let conv = x.conv2d(
+        &w,
+        Some(&bias),
+        Conv2dOptions {
+            groups: 2,
+            stride: [2, 1],
+            dilation: [1, 2],
+            padding: [1, 2],
+        },
+    );
+    check("conv", &conv)?;
+    let mut bn = BatchNorm::new(4, device);
+    let z = bn.forward(&conv, true)?;
+    check("normalized", &z)?;
+    check("inference", &bn.forward(&conv, false)?)?;
+    let pool = z.relu().max_pool2d([2, 3], [1, 2]);
+    check("pool", &pool)?;
+    check("avg", &z.avg_pool2d([2, 3], [1, 2]))?;
+    let grads = pool
+        .square()
+        .mean()
+        .gradient([&x, &w, &bias, &bn.weight, &bn.bias]);
+    for (name, grad) in ["dx", "dw", "dbias", "dscale", "dshift"]
+        .into_iter()
+        .zip(grads)
+    {
+        check(name, &grad)?;
+    }
+
+    let mut rng = Generator::new(42);
+    let mut hidden = Linear::new(2, 8, true, device, &mut rng);
+    let mut output = Linear::new(8, 2, true, device, &mut rng);
+    let mut opt = Adam::new(0.05);
+    let x = Tensor::from([[0., 0.], [0., 1.], [1., 0.], [1., 1.]]).to(device);
+    for i in 0..4 {
+        let logits = output.forward(&hidden.forward(&x).tanh());
+        let loss = logits.sparse_categorical_crossentropy(&[0, 1, 1, 0]);
+        check(&format!("loss{i}"), &loss)?;
+        let grads = loss.backward();
+        check(&format!("grad{i}"), grads.get(&hidden.weight).unwrap())?;
+        opt.step(hidden.parameters().chain(output.parameters()), &grads)?;
+        check(&format!("weight{i}"), &hidden.weight)?;
+    }
+    assert!(lines.next().is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "runs Python tinygrad from the checkout"]
+fn python_cpu() -> Result<()> {
+    compare(Device::Cpu)
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "runs Python tinygrad and Rust on CUDA"]
+fn python_cuda() -> Result<()> {
+    compare(Device::Cuda)
+}

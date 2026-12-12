@@ -1,0 +1,301 @@
+use rustygrad::{Device, Result, Tensor};
+
+fn check_graph(device: Device) -> Result<()> {
+    let x = Tensor::eye(3).to(device);
+    let y = Tensor::from([[2., 0., -2.]]).to(device);
+    let dot = y.matmul(&x);
+    let z = dot.sum();
+    let [dx, dy] = z.gradient([&x, &y]);
+    assert!(!dot.is_realized());
+    assert!(!z.is_realized());
+    assert_eq!(z.item()?, 0.);
+    assert!(z.is_realized());
+    assert_eq!(dx.to_vec()?, [2., 2., 2., 0., 0., 0., -2., -2., -2.]);
+    assert_eq!(dy.to_vec()?, [1., 1., 1.]);
+    Ok(())
+}
+
+#[test]
+fn readme_cpu() -> Result<()> {
+    check_graph(Device::Cpu)
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn readme_cuda() -> Result<()> {
+    check_graph(Device::Cuda)
+}
+
+fn check_conv(device: Device) -> Result<()> {
+    let x = Tensor::arange(9).reshape([1, 1, 3, 3]).to(device);
+    let w = Tensor::ones([1, 1, 2, 2]).to(device);
+    let y = x.conv2d(&w, None, Default::default());
+    let [dx, dw] = y.sum().gradient([&x, &w]);
+    assert_eq!(y.to_vec()?, [8., 12., 20., 24.]);
+    assert_eq!(dx.to_vec()?, [1., 2., 1., 2., 4., 2., 1., 2., 1.]);
+    assert_eq!(dw.to_vec()?, [8., 12., 20., 24.]);
+    let pooled = x.max_pool2d([2, 2], [1, 1]);
+    assert_eq!(pooled.to_vec()?, [4., 5., 7., 8.]);
+    assert_eq!(
+        pooled.sum().gradient([&x])[0].to_vec()?,
+        [0., 0., 0., 0., 1., 1., 0., 1., 1.]
+    );
+    Ok(())
+}
+
+#[test]
+fn convolution_cpu() -> Result<()> {
+    check_conv(Device::Cpu)
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn convolution_cuda() -> Result<()> {
+    check_conv(Device::Cuda)
+}
+
+fn devices() -> impl Iterator<Item = Device> {
+    [
+        Device::Cpu,
+        #[cfg(feature = "cuda")]
+        Device::Cuda,
+    ]
+    .into_iter()
+}
+
+fn close(t: &Tensor, expected: &[f32]) -> Result<()> {
+    let data = t.to_vec()?;
+    assert_eq!(data.len(), expected.len());
+    for (x, y) in data.iter().zip(expected) {
+        assert!((x - y).abs() <= 2e-5 * (1. + y.abs()), "{x} != {y}");
+    }
+    Ok(())
+}
+
+#[test]
+fn reductions_and_ties() -> Result<()> {
+    for device in devices() {
+        let t = Tensor::from([[0., 2., 2.], [0., 0., 3.], [-1., 2., -1.]]).to(device);
+        let prod = t.prod_axis(1, false);
+        assert_eq!(prod.to_vec()?, [0., 0., 2.]);
+        assert_eq!(
+            prod.sum().gradient([&t])[0].to_vec()?,
+            [4., 0., 0., 0., 0., 0., -2., 1., -2.]
+        );
+        let max = t.max_axis(-1, true);
+        assert_eq!(max.shape(), [3, 1]);
+        assert_eq!(
+            max.sum().gradient([&t])[0].to_vec()?,
+            [0., 0.5, 0.5, 0., 0., 1., 0., 1., 0.]
+        );
+        let dx = t.relu().sum().gradient([&t]);
+        assert_eq!(dx[0].to_vec()?, [0., 1., 1., 0., 0., 1., 0., 1., 0.]);
+        let tie = t.maximum(&t.detach()).sum().gradient([&t]);
+        assert_eq!(tie[0].to_vec()?, [0.5; 9]);
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_axes_and_padding() -> Result<()> {
+    for device in devices() {
+        let scalar = Tensor::from(3.).to(device);
+        assert!(scalar.sum_axis(0, true).shape().is_empty());
+        assert_eq!(scalar.max_axis(-1, false).item()?, 3.);
+        let x = Tensor::from_vec(vec![], [2, 0]).to(device);
+        assert!(x.to_vec()?.is_empty());
+        assert_eq!(x.sum().item()?, 0.);
+        assert!(x.mean().item()?.is_nan());
+        assert_eq!(x.prod().item()?, 1.);
+        assert_eq!(x.max().item()?, f32::NEG_INFINITY);
+        assert_eq!(x.pad(&[(0, 0), (1, 1)]).to_vec()?, [0.; 4]);
+        let y = x.matmul(&x.t());
+        assert_eq!(y.shape(), [2, 2]);
+        assert_eq!(y.to_vec()?, [0.; 4]);
+        let z = x + Tensor::ones([2, 1]).to(device);
+        assert_eq!(z.shape(), [2, 0]);
+        assert!(z.to_vec()?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn vector_products_and_fusion() -> Result<()> {
+    for device in devices() {
+        let x = Tensor::from([2., 3.]).to(device);
+        let w = Tensor::arange(12).reshape([2, 2, 3]).to(device);
+        assert_eq!(x.matmul(&x).item()?, 13.);
+        assert_eq!(x.matmul(&w).to_vec()?, [9., 14., 19., 39., 44., 49.]);
+        assert_eq!(
+            w.transpose(-2, -1).matmul(&x).to_vec()?,
+            [9., 14., 19., 39., 44., 49.]
+        );
+        let lhs = x.reshape([2, 1]);
+        let rhs = x.reshape([1, 2]);
+        let product = lhs * rhs;
+        let total = product.sum();
+        assert_eq!(total.item()?, 25.);
+        assert!(!product.is_realized());
+        assert_eq!(total.gradient([&x])[0].to_vec()?, [10., 10.]);
+    }
+    Ok(())
+}
+
+#[test]
+fn parallel_reductions_preserve_tail() -> Result<()> {
+    for device in devices() {
+        let a = Tensor::arange(3 * 513).reshape([3, 513]).to(device);
+        assert_eq!(
+            a.sum_axis(1, false).to_vec()?,
+            [256. * 513., 769. * 513., 1282. * 513.]
+        );
+        assert_eq!(a.max_axis(-1, false).to_vec()?, [512., 1025., 1538.]);
+        assert_eq!(
+            a.max_axis(-1, false).sum().gradient([&a])[0].sum().item()?,
+            3.
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn gradients_through_views_copies_and_masks() -> Result<()> {
+    for device in devices() {
+        let source = Tensor::from([[1., 2., 3.], [4., 5., 6.]]);
+        let x = source.to(device);
+        let y = x.t().shrink(&[(1, 3), (0, 2)]).log().pad(&[(2, 1), (1, 0)]);
+        assert_eq!(y.shape(), [5, 3]);
+        close(
+            &y,
+            &[
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+                2f32.ln(),
+                5f32.ln(),
+                0.,
+                3f32.ln(),
+                6f32.ln(),
+                0.,
+                0.,
+                0.,
+            ],
+        )?;
+        let [dx] = y.sum().gradient([&source]);
+        assert_eq!(dx.device(), Device::Cpu);
+        close(&dx, &[0., 0.5, 1. / 3., 0., 0.2, 1. / 6.])?;
+        let logits = Tensor::from([10000., 10000., -10000.]).to(device);
+        close(&logits.softmax(-1), &[0.5, 0.5, 0.])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_nodes_seed_and_higher_derivatives() -> Result<()> {
+    for device in devices() {
+        let x = Tensor::from([1., 2., 3.]).to(device);
+        let unused = Tensor::ones([2]).to(device);
+        let t = x.square();
+        let y = &t * &x + &t + x.detach();
+        let seed = Tensor::from([1., 2., -1.]).to(device);
+        let grads = y.backward_with(&seed);
+        assert_eq!(grads.get(&x).unwrap().to_vec()?, [5., 32., -33.]);
+        let [dx, zero] = y.sum().gradient([&x, &unused]);
+        assert_eq!(zero.to_vec()?, [0., 0.]);
+        assert_eq!(dx.sum().gradient([&x])[0].to_vec()?, [8., 14., 20.]);
+        let leaf = y.materialize()?;
+        assert_eq!(leaf.sum().gradient([&x])[0].to_vec()?, [0.; 3]);
+    }
+    Ok(())
+}
+
+#[test]
+fn analytic_gradients_match_finite_differences() -> Result<()> {
+    fn f(x: &Tensor) -> Tensor {
+        (x.log() + x.sin() * x.sqrt() + x.exp().reciprocal()).mean()
+    }
+    let point = [0.4, 0.7, 1.1, 2.3];
+    let expected = (0..4)
+        .map(|i| {
+            let (mut a, mut b) = (point, point);
+            a[i] += 0.01;
+            b[i] -= 0.01;
+            Ok((f(&Tensor::from(a)).item()? - f(&Tensor::from(b)).item()?) / 0.02)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for device in devices() {
+        let x = Tensor::from(point).to(device);
+        let grad = f(&x).gradient([&x])[0].to_vec()?;
+        for (a, b) in grad.iter().zip(&expected) {
+            assert!((a - b).abs() < 2e-4, "{a} != {b}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sgd_replaces_parameters_and_rejects_stale_gradients() -> Result<()> {
+    use rustygrad::nn::Sgd;
+    for device in devices() {
+        let mut w = Tensor::from([1., 2.]).to(device);
+        let mut b = Tensor::from(0.).to(device);
+        let grads = (&w + &b).square().sum().backward();
+        let opt = Sgd::new(0.25);
+        opt.step([&mut w, &mut b], &grads)?;
+        assert_eq!(w.to_vec()?, [0.5, 1.]);
+        assert_eq!(b.item()?, -1.5);
+        assert!(opt.step([&mut w, &mut b], &grads).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+#[should_panic(expected = "cannot broadcast")]
+fn incompatible_shapes() {
+    let _ = Tensor::ones([2, 2]) + Tensor::ones([3]);
+}
+
+#[test]
+#[should_panic(expected = "invalid permutation")]
+fn repeated_dimension() {
+    let _ = Tensor::ones([2, 2]).permute([0, 0]);
+}
+
+#[test]
+#[should_panic(expected = "non-scalar output")]
+fn non_scalar_requires_seed() {
+    Tensor::ones([1]).backward();
+}
+
+#[test]
+#[should_panic(expected = "shape overflow")]
+fn overflow() {
+    let _ = Tensor::ones([usize::MAX, 2]);
+}
+
+#[test]
+fn jit_replays_with_replaced_buffers_and_fixed_weights() -> Result<()> {
+    use rustygrad::TinyJit;
+    for device in devices() {
+        let example = Tensor::zeros([2, 2]).to(device);
+        let w = Tensor::from([1., 2.]).to(device);
+        let jit = TinyJit::capture([&example], |[x]| {
+            let y = x.matmul(&w);
+            let [dx] = y.square().sum().gradient([&x]);
+            Ok([y, dx, x.reshape([4]).to(Device::Cpu)])
+        })?;
+        let [first, _, _] = jit.run([&example])?;
+        let [y, dx, flat] = jit.run([&Tensor::from([[1., 2.], [3., 4.]]).to(device)])?;
+        assert_eq!(y.to_vec()?, [5., 11.]);
+        assert_eq!(dx.to_vec()?, [10., 20., 22., 44.]);
+        assert_eq!(flat.to_vec()?, [1., 2., 3., 4.]);
+        assert_eq!(first.to_vec()?, [0., 0.]);
+        assert!(jit.run([&Tensor::ones([1, 4]).to(device)]).is_err());
+        assert!(TinyJit::capture([&example], |[x]| Ok([x.materialize()?])).is_err());
+    }
+    Ok(())
+}

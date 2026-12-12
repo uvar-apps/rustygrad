@@ -1,0 +1,617 @@
+use std::cell::OnceCell;
+use std::ops::{Add, Div, Mul, Neg, Sub};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::{Device, Result, engine::Buffer};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Unary {
+    Neg,
+    Recip,
+    Exp2,
+    Log2,
+    Sin,
+    Sqrt,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Binary {
+    Add,
+    Mul,
+    Max,
+    Less,
+    Equal,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Reduce {
+    Sum,
+    Max,
+    Prod,
+}
+
+impl Reduce {
+    pub fn identity(self) -> f32 {
+        match self {
+            Self::Sum => 0.,
+            Self::Max => f32::NEG_INFINITY,
+            Self::Prod => 1.,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Op {
+    Buffer,
+    Const(f32),
+    Copy,
+    Detach,
+    Reshape,
+    Permute(Vec<usize>),
+    Expand,
+    Pad(Vec<(usize, usize)>),
+    Shrink(Vec<(usize, usize)>),
+    Unary(Unary),
+    Binary(Binary),
+    Where,
+    // Like tinygrad's REDUCE, the first n axes are reduced.
+    Reduce(Reduce, usize),
+}
+
+pub(crate) struct UOp {
+    pub id: usize,
+    pub op: Op,
+    pub src: Vec<Tensor>,
+    pub shape: Vec<usize>,
+    pub device: Device,
+    pub buffer: OnceCell<Rc<Buffer>>,
+}
+
+/// An immutable handle to a lazy operation. Clones share the graph and storage.
+#[derive(Clone)]
+pub struct Tensor(pub(crate) Rc<UOp>);
+
+impl std::fmt::Debug for Tensor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tensor")
+            .field("op", &self.0.op)
+            .field("shape", &self.shape())
+            .field("device", &self.device())
+            .field("realized", &self.is_realized())
+            .finish()
+    }
+}
+
+pub(crate) fn numel(shape: &[usize]) -> usize {
+    shape
+        .iter()
+        .rev()
+        .try_fold(1usize, |n, &s| n.checked_mul(s))
+        .expect("shape overflow")
+}
+
+pub(crate) fn axis_index(axis: isize, rank: usize) -> usize {
+    let i = if axis < 0 { rank as isize + axis } else { axis };
+    assert!(
+        (0..rank as isize).contains(&i),
+        "axis {axis} outside rank {rank}"
+    );
+    i as usize
+}
+
+fn broadcast(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let rank = a.len().max(b.len());
+    let mut out = vec![1; rank];
+    for shape in [a, b] {
+        for (dim, &s) in out.iter_mut().rev().zip(shape.iter().rev()) {
+            assert!(
+                *dim == s || *dim == 1 || s == 1,
+                "cannot broadcast {a:?} with {b:?}"
+            );
+            if s != 1 {
+                *dim = s;
+            }
+        }
+    }
+    out
+}
+
+impl Tensor {
+    fn new(op: Op, src: Vec<Self>, shape: Vec<usize>, device: Device) -> Self {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        numel(&shape);
+        Self(Rc::new(UOp {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            op,
+            src,
+            shape,
+            device,
+            buffer: OnceCell::new(),
+        }))
+    }
+
+    fn apply(&self, op: Op, shape: Vec<usize>) -> Self {
+        Self::new(op, vec![self.clone()], shape, self.device())
+    }
+
+    pub(crate) fn placeholder(&self) -> Self {
+        Self::new(Op::Buffer, vec![], self.0.shape.clone(), self.device())
+    }
+
+    pub(crate) fn from_buffer(buffer: Rc<Buffer>, shape: Vec<usize>, device: Device) -> Self {
+        let t = Self::new(Op::Buffer, vec![], shape, device);
+        t.0.buffer.get_or_init(|| buffer);
+        t
+    }
+
+    pub fn from_vec(data: Vec<f32>, shape: impl AsRef<[usize]>) -> Self {
+        assert_eq!(data.len(), numel(shape.as_ref()), "data and shape disagree");
+        Self::from_buffer(
+            Rc::new(Buffer::Cpu(data)),
+            shape.as_ref().to_vec(),
+            Device::Cpu,
+        )
+    }
+
+    pub fn full(shape: impl AsRef<[usize]>, value: f32) -> Self {
+        Self::new(
+            Op::Const(value),
+            vec![],
+            shape.as_ref().to_vec(),
+            Device::Cpu,
+        )
+    }
+
+    pub fn zeros(shape: impl AsRef<[usize]>) -> Self {
+        Self::full(shape, 0.)
+    }
+    pub fn ones(shape: impl AsRef<[usize]>) -> Self {
+        Self::full(shape, 1.)
+    }
+
+    pub fn eye(n: usize) -> Self {
+        let mut data = vec![0.; numel(&[n, n])];
+        for i in 0..n {
+            data[i * n + i] = 1.;
+        }
+        Self::from_vec(data, [n, n])
+    }
+
+    pub fn arange(n: usize) -> Self {
+        Self::from_vec((0..n).map(|i| i as f32).collect(), [n])
+    }
+
+    pub fn shape(&self) -> &[usize] {
+        &self.0.shape
+    }
+    pub fn ndim(&self) -> usize {
+        self.shape().len()
+    }
+    pub fn numel(&self) -> usize {
+        numel(self.shape())
+    }
+    pub fn device(&self) -> Device {
+        self.0.device
+    }
+    pub fn is_realized(&self) -> bool {
+        self.0.buffer.get().is_some()
+    }
+
+    pub fn to(&self, device: Device) -> Self {
+        if device == self.device() {
+            return self.clone();
+        }
+        Self::new(Op::Copy, vec![self.clone()], self.0.shape.clone(), device)
+    }
+
+    pub fn detach(&self) -> Self {
+        self.apply(Op::Detach, self.0.shape.clone())
+    }
+
+    /// Evaluate and cache the result, preserving the graph for differentiation.
+    pub fn realize(&self) -> Result<&Self> {
+        self.buffer()?;
+        Ok(self)
+    }
+
+    /// Return a new leaf sharing the realized buffer, releasing history when
+    /// the original graph is dropped. Useful at optimizer step boundaries.
+    pub fn materialize(&self) -> Result<Self> {
+        Ok(Self::from_buffer(
+            self.buffer()?,
+            self.0.shape.clone(),
+            self.device(),
+        ))
+    }
+
+    pub fn to_vec(&self) -> Result<Vec<f32>> {
+        self.buffer()?.read()
+    }
+
+    pub fn item(&self) -> Result<f32> {
+        assert_eq!(self.numel(), 1, "item requires one element");
+        Ok(self.to_vec()?[0])
+    }
+
+    pub(crate) fn scalar(&self, value: f32) -> Self {
+        Self::new(Op::Const(value), vec![], vec![], self.device())
+    }
+
+    pub fn reshape(&self, shape: impl AsRef<[usize]>) -> Self {
+        let shape = shape.as_ref();
+        assert_eq!(self.numel(), numel(shape), "reshape changes element count");
+        if shape == self.shape() {
+            return self.clone();
+        }
+        self.apply(Op::Reshape, shape.to_vec())
+    }
+
+    pub fn flatten(&self, start: isize) -> Self {
+        let start = axis_index(start, self.ndim());
+        let mut shape = self.shape()[..start].to_vec();
+        shape.push(numel(&self.shape()[start..]));
+        self.reshape(shape)
+    }
+
+    pub fn permute(&self, axes: impl AsRef<[usize]>) -> Self {
+        let axes = axes.as_ref();
+        let mut sorted = axes.to_vec();
+        sorted.sort_unstable();
+        assert!(
+            sorted.iter().copied().eq(0..self.ndim()),
+            "invalid permutation"
+        );
+        if axes == sorted {
+            return self.clone();
+        }
+        let shape = axes.iter().map(|&i| self.shape()[i]).collect();
+        self.apply(Op::Permute(axes.to_vec()), shape)
+    }
+
+    pub fn transpose(&self, a: isize, b: isize) -> Self {
+        let mut axes: Vec<_> = (0..self.ndim()).collect();
+        axes.swap(axis_index(a, self.ndim()), axis_index(b, self.ndim()));
+        self.permute(axes)
+    }
+
+    pub fn t(&self) -> Self {
+        self.transpose(-2, -1)
+    }
+
+    pub fn expand(&self, shape: impl AsRef<[usize]>) -> Self {
+        let shape = shape.as_ref();
+        if self.shape() == shape {
+            return self.clone();
+        }
+        assert_eq!(broadcast(self.shape(), shape), shape, "invalid expansion");
+        self.apply(Op::Expand, shape.to_vec())
+    }
+
+    pub fn pad(&self, padding: &[(usize, usize)]) -> Self {
+        assert_eq!(padding.len(), self.ndim());
+        if padding.iter().all(|&p| p == (0, 0)) {
+            return self.clone();
+        }
+        let shape = self
+            .shape()
+            .iter()
+            .zip(padding)
+            .map(|(&s, &(l, r))| {
+                s.checked_add(l)
+                    .and_then(|v| v.checked_add(r))
+                    .expect("padding overflow")
+            })
+            .collect();
+        self.apply(Op::Pad(padding.to_vec()), shape)
+    }
+
+    /// Slice each axis with a half-open (start, end) interval.
+    pub fn shrink(&self, bounds: &[(usize, usize)]) -> Self {
+        assert_eq!(bounds.len(), self.ndim());
+        let shape: Vec<_> = self
+            .shape()
+            .iter()
+            .zip(bounds)
+            .map(|(&s, &(l, r))| {
+                assert!(l <= r && r <= s, "invalid slice");
+                r - l
+            })
+            .collect();
+        if shape == self.shape() {
+            return self.clone();
+        }
+        self.apply(Op::Shrink(bounds.to_vec()), shape)
+    }
+
+    fn unary(&self, op: Unary) -> Self {
+        self.apply(Op::Unary(op), self.0.shape.clone())
+    }
+
+    fn binary(&self, rhs: &Self, op: Binary) -> Self {
+        assert_eq!(self.device(), rhs.device(), "device mismatch");
+        let shape = broadcast(self.shape(), rhs.shape());
+        Self::new(
+            Op::Binary(op),
+            vec![self.expand(&shape), rhs.expand(&shape)],
+            shape,
+            self.device(),
+        )
+    }
+
+    pub fn less(&self, rhs: &Self) -> Self {
+        self.binary(rhs, Binary::Less)
+    }
+    pub fn equal(&self, rhs: &Self) -> Self {
+        self.binary(rhs, Binary::Equal)
+    }
+    pub fn maximum(&self, rhs: &Self) -> Self {
+        self.binary(rhs, Binary::Max)
+    }
+
+    /// Select from a or b according to whether each element of self is nonzero.
+    pub fn where_cond(&self, a: &Self, b: &Self) -> Self {
+        assert_eq!(self.device(), a.device(), "device mismatch");
+        assert_eq!(self.device(), b.device(), "device mismatch");
+        let shape = broadcast(self.shape(), &broadcast(a.shape(), b.shape()));
+        Self::new(
+            Op::Where,
+            vec![self.expand(&shape), a.expand(&shape), b.expand(&shape)],
+            shape,
+            self.device(),
+        )
+    }
+
+    pub fn reciprocal(&self) -> Self {
+        self.unary(Unary::Recip)
+    }
+    pub fn exp2(&self) -> Self {
+        self.unary(Unary::Exp2)
+    }
+    pub fn log2(&self) -> Self {
+        self.unary(Unary::Log2)
+    }
+    pub fn exp(&self) -> Self {
+        (self * std::f32::consts::LOG2_E).exp2()
+    }
+    pub fn log(&self) -> Self {
+        self.log2() * std::f32::consts::LN_2
+    }
+    pub fn square(&self) -> Self {
+        self * self
+    }
+    pub fn sqrt(&self) -> Self {
+        self.unary(Unary::Sqrt)
+    }
+    pub fn sin(&self) -> Self {
+        self.unary(Unary::Sin)
+    }
+    pub fn cos(&self) -> Self {
+        (std::f32::consts::FRAC_PI_2 - self).sin()
+    }
+    pub fn sigmoid(&self) -> Self {
+        (1. + (-self).exp()).reciprocal()
+    }
+    pub fn tanh(&self) -> Self {
+        (self * 2.).sigmoid() * 2. - 1.
+    }
+    pub fn relu(&self) -> Self {
+        let zero = self.scalar(0.);
+        zero.less(self).where_cond(self, &zero)
+    }
+
+    pub(crate) fn reduce(&self, op: Reduce, axes: &[usize], keepdim: bool) -> Self {
+        let mut axes = axes.to_vec();
+        axes.sort_unstable();
+        assert!(axes.windows(2).all(|x| x[0] != x[1]), "duplicate axis");
+        let mut perm = axes.clone();
+        perm.extend((0..self.ndim()).filter(|i| !axes.contains(i)));
+        let x = self.permute(perm);
+        let out_shape = x.shape()[axes.len()..].to_vec();
+        let reduced = if numel(&x.shape()[..axes.len()]) == 1 {
+            x.reshape(out_shape)
+        } else {
+            x.apply(Op::Reduce(op, axes.len()), out_shape)
+        };
+        if !keepdim {
+            return reduced;
+        }
+        let mut shape = self.0.shape.clone();
+        for axis in axes {
+            shape[axis] = 1;
+        }
+        reduced.reshape(shape)
+    }
+
+    fn axes(&self, axes: &[isize]) -> Vec<usize> {
+        if self.ndim() == 0 && axes.iter().all(|&a| a == 0 || a == -1) {
+            return vec![];
+        }
+        axes.iter().map(|&a| axis_index(a, self.ndim())).collect()
+    }
+
+    pub fn sum_axes(&self, axes: &[isize], keepdim: bool) -> Self {
+        self.reduce(Reduce::Sum, &self.axes(axes), keepdim)
+    }
+
+    pub fn sum_axis(&self, axis: isize, keepdim: bool) -> Self {
+        self.sum_axes(&[axis], keepdim)
+    }
+    pub fn sum(&self) -> Self {
+        self.reduce(Reduce::Sum, &(0..self.ndim()).collect::<Vec<_>>(), false)
+    }
+    pub fn mean(&self) -> Self {
+        self.sum() / self.numel() as f32
+    }
+
+    pub fn mean_axes(&self, axes: &[isize], keepdim: bool) -> Self {
+        let axes = self.axes(axes);
+        let count: usize = axes.iter().map(|&a| self.shape()[a]).product();
+        self.reduce(Reduce::Sum, &axes, keepdim) / count as f32
+    }
+
+    pub fn max_axis(&self, axis: isize, keepdim: bool) -> Self {
+        self.reduce(Reduce::Max, &self.axes(&[axis]), keepdim)
+    }
+    pub fn max(&self) -> Self {
+        self.reduce(Reduce::Max, &(0..self.ndim()).collect::<Vec<_>>(), false)
+    }
+    pub fn prod_axis(&self, axis: isize, keepdim: bool) -> Self {
+        self.reduce(Reduce::Prod, &self.axes(&[axis]), keepdim)
+    }
+    pub fn prod(&self) -> Self {
+        self.reduce(Reduce::Prod, &(0..self.ndim()).collect::<Vec<_>>(), false)
+    }
+
+    /// Dot product, matrix product or broadcast batch matrix product.
+    pub fn matmul(&self, rhs: &Self) -> Self {
+        assert!(
+            self.ndim() > 0 && rhs.ndim() > 0,
+            "matmul requires non-scalars"
+        );
+        let mut a = self.0.shape.clone();
+        let mut b = rhs.0.shape.clone();
+        let k = b.len().saturating_sub(2);
+        assert_eq!(a[a.len() - 1], b[k], "matmul contraction dimensions differ");
+        if a.len() > 1 && b.len() > 1 {
+            a.insert(a.len() - 1, 1);
+            b.insert(k, 1);
+        }
+        let w = if rhs.ndim() > 1 {
+            rhs.reshape(b).t()
+        } else {
+            rhs.clone()
+        };
+        (self.reshape(a) * w).sum_axis(-1, false)
+    }
+
+    pub fn linear(&self, weight: &Self, bias: Option<&Self>) -> Self {
+        let out = if weight.ndim() == 1 {
+            self * weight
+        } else {
+            self.matmul(weight)
+        };
+        if let Some(b) = bias { out + b } else { out }
+    }
+
+    pub fn softmax(&self, axis: isize) -> Self {
+        let e = (self - self.max_axis(axis, true).detach()).exp();
+        &e / e.sum_axis(axis, true)
+    }
+
+    pub fn log_softmax(&self, axis: isize) -> Self {
+        let m = self - self.max_axis(axis, true).detach();
+        &m - m.exp().sum_axis(axis, true).log()
+    }
+
+    /// Mean cross entropy of logits with a class-probability target.
+    pub fn cross_entropy(&self, target: &Self) -> Self {
+        assert_eq!(
+            self.shape(),
+            target.shape(),
+            "target shape must match logits"
+        );
+        -(self.log_softmax(-1) * target).sum_axis(-1, false).mean()
+    }
+
+    pub fn sparse_categorical_crossentropy(&self, labels: &[usize]) -> Self {
+        let (&classes, batch) = self.shape().split_last().expect("missing class axis");
+        assert_eq!(labels.len(), numel(batch), "one label per example");
+        let mut target = vec![0.; self.numel()];
+        for (i, &label) in labels.iter().enumerate() {
+            assert!(label < classes, "class index out of range");
+            target[i * classes + label] = 1.;
+        }
+        self.cross_entropy(&Self::from_vec(target, self.shape()).to(self.device()))
+    }
+}
+
+impl From<f32> for Tensor {
+    fn from(value: f32) -> Self {
+        Self::full([], value)
+    }
+}
+
+impl<const N: usize> From<[f32; N]> for Tensor {
+    fn from(data: [f32; N]) -> Self {
+        Self::from_vec(data.to_vec(), [N])
+    }
+}
+
+impl<const M: usize, const N: usize> From<[[f32; N]; M]> for Tensor {
+    fn from(data: [[f32; N]; M]) -> Self {
+        Self::from_vec(data.as_flattened().to_vec(), [M, N])
+    }
+}
+
+impl Neg for &Tensor {
+    type Output = Tensor;
+    fn neg(self) -> Tensor {
+        self.unary(Unary::Neg)
+    }
+}
+
+impl Neg for Tensor {
+    type Output = Tensor;
+    fn neg(self) -> Tensor {
+        -&self
+    }
+}
+
+macro_rules! binary_op {
+    ($trait:ident, $method:ident, $impl:expr) => {
+        impl $trait<&Tensor> for &Tensor {
+            type Output = Tensor;
+            fn $method(self, rhs: &Tensor) -> Tensor {
+                ($impl)(self, rhs)
+            }
+        }
+        impl $trait<Tensor> for &Tensor {
+            type Output = Tensor;
+            fn $method(self, rhs: Tensor) -> Tensor {
+                self.$method(&rhs)
+            }
+        }
+        impl $trait<&Tensor> for Tensor {
+            type Output = Tensor;
+            fn $method(self, rhs: &Tensor) -> Tensor {
+                (&self).$method(rhs)
+            }
+        }
+        impl $trait<Tensor> for Tensor {
+            type Output = Tensor;
+            fn $method(self, rhs: Tensor) -> Tensor {
+                (&self).$method(&rhs)
+            }
+        }
+        impl $trait<f32> for &Tensor {
+            type Output = Tensor;
+            fn $method(self, rhs: f32) -> Tensor {
+                self.$method(&self.scalar(rhs))
+            }
+        }
+        impl $trait<f32> for Tensor {
+            type Output = Tensor;
+            fn $method(self, rhs: f32) -> Tensor {
+                (&self).$method(rhs)
+            }
+        }
+        impl $trait<&Tensor> for f32 {
+            type Output = Tensor;
+            fn $method(self, rhs: &Tensor) -> Tensor {
+                rhs.scalar(self).$method(rhs)
+            }
+        }
+        impl $trait<Tensor> for f32 {
+            type Output = Tensor;
+            fn $method(self, rhs: Tensor) -> Tensor {
+                self.$method(&rhs)
+            }
+        }
+    };
+}
+
+binary_op!(Add, add, |a: &Tensor, b: &Tensor| a.binary(b, Binary::Add));
+binary_op!(Mul, mul, |a: &Tensor, b: &Tensor| a.binary(b, Binary::Mul));
+binary_op!(Sub, sub, |a: &Tensor, b: &Tensor| a + (-b));
+binary_op!(Div, div, |a: &Tensor, b: &Tensor| a * b.reciprocal());

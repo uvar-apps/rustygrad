@@ -1,0 +1,15 @@
+[package]
+name = "rustygrad"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native Rust port of tinygrad's lazy tensor and autograd core"
+publish = false
+
+[features]
+cuda = ["dep:cudarc"]
+
+[dependencies]
+cudarc = { version = "0.19.10", optional = true, default-features = false, features = [
+    "std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"
+] }
