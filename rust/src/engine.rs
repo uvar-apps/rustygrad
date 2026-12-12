@@ -69,6 +69,7 @@ pub(crate) struct Axis {
     pub divisor: usize,
     pub extent: usize,
     pub stride: usize,
+    pub reverse: bool,
     pub valid: Option<(usize, usize)>,
 }
 
@@ -92,6 +93,7 @@ impl View {
             let mut valid = None;
             let stride = match &t.0.op {
                 Op::Permute(order) => strides_in[order[i]],
+                Op::Flip(_) => strides_in[i],
                 Op::Expand => {
                     let Some(j) = i.checked_sub(t.ndim() - src.ndim()) else {
                         continue;
@@ -115,11 +117,13 @@ impl View {
                 _ => unreachable!(),
             };
             let extent = t.shape()[i];
+            let reverse = matches!(&t.0.op, Op::Flip(axes) if axes.contains(&i));
             if extent <= 1 {
                 continue;
             }
             // Adjacent dimensions contiguous on both sides are one index.
             if let Some(last) = axes.last_mut()
+                && last.reverse == reverse
                 && last.valid.is_none()
                 && valid.is_none()
                 && last.divisor == divisor * extent
@@ -134,6 +138,7 @@ impl View {
                     extent,
                     stride,
                     valid,
+                    reverse,
                 });
             }
         }
@@ -154,6 +159,9 @@ impl View {
                 }
                 coord -= lo;
             }
+            if axis.reverse {
+                coord = axis.extent - 1 - coord;
+            }
             index += coord * axis.stride;
         }
         (index, true)
@@ -165,6 +173,7 @@ pub(crate) enum Instr {
     Load(usize, usize),
     Const(Scalar),
     Cast(usize),
+    Index(usize),
     Unary(Unary, usize),
     Binary(Binary, usize, usize),
     Where(usize, usize, usize),
@@ -263,10 +272,11 @@ impl Kernel {
             Op::Buffer | Op::Reduce(..) | Op::Copy | Op::Bitcast => ctx.load(t, index),
             _ if t.is_realized() || ctx.staged.contains(&t.0.id) => ctx.load(t, index),
             Op::Const(c) => Instr::Const(*c),
+            Op::Arange => Instr::Index(index),
             Op::Cast => Instr::Cast(self.emit(&src[0], index, ctx)),
             Op::Reshape | Op::Detach => return self.emit(&src[0], index, ctx),
             Op::Pad(_) if src[0].numel() == 0 => Instr::Const(t.dtype().cast(Scalar::Int(0))),
-            Op::Expand | Op::Permute(_) | Op::Shrink(_) | Op::Pad(_) => {
+            Op::Expand | Op::Permute(_) | Op::Shrink(_) | Op::Pad(_) | Op::Flip(_) => {
                 let mapping = View::new(t, index);
                 if mapping.offset == 0
                     && matches!(
@@ -275,6 +285,7 @@ impl Kernel {
                             divisor: 1,
                             stride: 1,
                             valid: None,
+                            reverse: false,
                             ..
                         }]
                     )
@@ -342,6 +353,7 @@ impl Kernel {
                             Buffer::Cuda(_) => unreachable!(),
                         },
                         Instr::Const(c) => c,
+                        Instr::Index(i) => Scalar::Int(indices[i].0 as i128),
                         Instr::Cast(a) => dt.cast(v[a]),
                         Instr::Unary(op, a) => dt.cast(eval_unary(op, v[a])),
                         Instr::Binary(op, a, b) => dt.cast(eval_binary(op, v[a], v[b])),

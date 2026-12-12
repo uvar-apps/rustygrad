@@ -27,7 +27,7 @@ fn readme_cuda() -> Result<()> {
 }
 
 fn check_conv(device: Device) -> Result<()> {
-    let x = Tensor::arange(9).reshape([1, 1, 3, 3]).to(device);
+    let x = Tensor::arange(9).float().reshape([1, 1, 3, 3]).to(device);
     let w = Tensor::ones([1, 1, 2, 2]).to(device);
     let y = x.conv2d(&w, None, Default::default());
     let [dx, dw] = y.sum().gradient([&x, &w]);
@@ -144,7 +144,7 @@ fn vector_products_and_fusion() -> Result<()> {
 #[test]
 fn parallel_reductions_preserve_tail() -> Result<()> {
     for device in devices() {
-        let a = Tensor::arange(3 * 513).reshape([3, 513]).to(device);
+        let a = Tensor::arange(3 * 513).float().reshape([3, 513]).to(device);
         assert_eq!(
             a.sum_axis(1, false).to_vec()?,
             [256. * 513., 769. * 513., 1282. * 513.]

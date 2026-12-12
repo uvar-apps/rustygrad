@@ -56,6 +56,8 @@ pub(crate) enum Op {
     Const(Scalar),
     Cast,
     Bitcast,
+    Arange,
+    Flip(Vec<usize>),
     Copy,
     Detach,
     Reshape,
@@ -145,7 +147,7 @@ impl Tensor {
         }))
     }
 
-    fn apply(&self, op: Op, shape: Vec<usize>) -> Self {
+    pub(crate) fn apply(&self, op: Op, shape: Vec<usize>) -> Self {
         Self::new(op, vec![self.clone()], shape, self.device(), self.dtype())
     }
 
@@ -296,7 +298,16 @@ impl Tensor {
     }
 
     pub fn arange(n: usize) -> Self {
-        Self::from_vec((0..n).map(|i| i as f32).collect(), [n])
+        Self::indices(n, Device::Cpu)
+    }
+
+    pub(crate) fn indices(n: usize, device: Device) -> Self {
+        let dtype = if n <= i32::MAX as usize {
+            DType::I32
+        } else {
+            DType::I64
+        };
+        Self::new(Op::Arange, vec![], vec![n], device, dtype)
     }
 
     pub fn shape(&self) -> &[usize] {

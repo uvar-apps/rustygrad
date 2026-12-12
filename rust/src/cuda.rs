@@ -138,6 +138,7 @@ fn expression(instr: Instr, dt: DType, code: &[(DType, Instr)]) -> String {
     let expr = match instr {
         Instr::Load(slot, i) => return convert(dt, "unpack", format!("in{slot}[i{i}]")),
         Instr::Const(c) => return literal(c, dt),
+        Instr::Index(i) => return format!("i{i}"),
         Instr::Cast(a) if code[a].0.is_float() && dt.is_int() => {
             let low = literal(dt.min_value(), dt);
             let high = literal(
@@ -221,6 +222,11 @@ fn render(kernel: &Kernel, parallel: bool, inputs: &[Tensor]) -> String {
                 let coord = if let Some((lo, hi)) = axis.valid {
                     checks.push(format!("{coord} >= {lo}ULL && {coord} < {hi}ULL"));
                     format!("({coord} - {lo}ULL)")
+                } else {
+                    coord
+                };
+                let coord = if axis.reverse {
+                    format!("({}ULL - {coord})", axis.extent - 1)
                 } else {
                     coord
                 };
