@@ -123,7 +123,7 @@ pub(crate) fn axis_index(axis: isize, rank: usize) -> usize {
     i as usize
 }
 
-fn broadcast(a: &[usize], b: &[usize]) -> Vec<usize> {
+pub(crate) fn broadcast(a: &[usize], b: &[usize]) -> Vec<usize> {
     let rank = a.len().max(b.len());
     let mut out = vec![1; rank];
     for shape in [a, b] {

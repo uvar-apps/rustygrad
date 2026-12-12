@@ -88,3 +88,33 @@ fn decomposition() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn packed_image_products_and_gradients() -> Result<()> {
+    for device in devices() {
+        let mut rng = rustygrad::Generator::new(42);
+        let x = rng.rand([2, 6, 4, 3]).to(device);
+        let w = rng.rand([10, 3, 3, 2]).to(device);
+        let b = rng.rand([10]).to(device);
+        let opts = rustygrad::Conv2dOptions {
+            groups: 2,
+            stride: [1, 2],
+            padding: [1, 1],
+            ..Default::default()
+        };
+        let packed = x.image_conv2d(&w, Some(&b), opts);
+        let ordinary = x.conv2d(&w, Some(&b), opts);
+        near(&packed, &ordinary)?;
+        let [dx, dw] = packed.sum().gradient([&x, &w]);
+        let [rx, rw] = ordinary.sum().gradient([&x, &w]);
+        near(&dx, &rx)?;
+        near(&dw, &rw)?;
+        let a = rng.rand([2, 1, 3, 5]).to(device);
+        let b = rng.rand([1, 3, 5, 7]).to(device);
+        near(&a.image_dot(&b), &a.matmul(&b))?;
+        let v = rng.rand([5]).to(device);
+        near(&v.image_dot(&v), &v.matmul(&v))?;
+        near(&a.image_dot(&v), &a.matmul(&v))?;
+    }
+    Ok(())
+}

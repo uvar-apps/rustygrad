@@ -252,3 +252,99 @@ impl Tensor {
         x.cast(self.dtype())
     }
 }
+
+impl Tensor {
+    /// Four-channel packed image convolution. Pack input and output channels
+    /// per group and discard the alignment lanes after the float32 reduction.
+    pub fn image_conv2d(&self, weight: &Self, bias: Option<&Self>, options: Conv2dOptions) -> Self {
+        let &[n, c, h, w] = self.shape() else {
+            panic!("expected NCHW")
+        };
+        let &[o, ci, kh, kw] = weight.shape() else {
+            panic!("expected OIHW")
+        };
+        let Conv2dOptions {
+            stride,
+            dilation,
+            padding: [ph, pw],
+            groups: g,
+        } = options;
+        assert!(g > 0 && o.is_multiple_of(g) && c == numel(&[g, ci]));
+        let out = o / g;
+        let (ic, oc) = (ci.next_multiple_of(4), out.next_multiple_of(4));
+        let x = self
+            .reshape([n, g, ci, h, w])
+            .pad_to(&[n, g, ic, h, w])
+            .permute([0, 3, 4, 1, 2])
+            .contiguous()
+            .permute([0, 3, 4, 1, 2])
+            .reshape([n, g, ic / 4, 4, h, w])
+            .pad(&[(0, 0), (0, 0), (0, 0), (0, 0), (ph, ph), (pw, pw)])
+            .pool([kh, kw], stride, dilation);
+        let (oh, ow) = (x.size(4), x.size(5));
+        let x =
+            x.permute([0, 4, 5, 1, 2, 6, 7, 3])
+                .reshape([n, oh, ow, g, 1, ic / 4, kh, kw, 4, 1]);
+        let kernel = weight
+            .reshape([g, out, ci, kh, kw])
+            .pad_to(&[g, oc, ic, kh, kw])
+            .reshape([g, oc / 4, 4, ic / 4, 4, kh, kw])
+            .permute([0, 1, 3, 5, 6, 4, 2])
+            .contiguous();
+        let result = (x.float() * kernel.float())
+            .sum_axes(&[-5, -4, -3, -2], false)
+            .contiguous()
+            .reshape([n, oh, ow, g, oc])
+            .narrow(-1, 0, out)
+            .reshape([n, oh, ow, o])
+            .permute([0, 3, 1, 2]);
+        match bias {
+            Some(b) => result + b.reshape([1, o, 1, 1]),
+            None => result,
+        }
+    }
+
+    /// Express a broadcast matrix product as a grouped 1x1 image convolution.
+    pub fn image_dot(&self, w: &Self) -> Self {
+        assert!(self.ndim() > 0 && w.ndim() > 0);
+        let (a, b) = (self.ndim() > 1, w.ndim() > 1);
+        let x = if a { self.clone() } else { self.unsqueeze(0) };
+        let w = if b { w.clone() } else { w.unsqueeze(-1) };
+        let (m, k, n) = (x.size(-2), x.size(-1), w.size(-1));
+        assert_eq!(k, w.size(-2));
+        let mut batch =
+            crate::tensor::broadcast(&x.shape()[..x.ndim() - 2], &w.shape()[..w.ndim() - 2]);
+        let groups = numel(&batch);
+        if groups == 0 {
+            return self
+                .matmul(&if b { w } else { w.squeeze(Some(-1)) })
+                .float();
+        }
+        let x = x
+            .expand([&batch[..], &[m, k]].concat())
+            .transpose(-1, -2)
+            .reshape([1, numel(&[groups, k]), m, 1]);
+        let w = w
+            .expand([&batch[..], &[k, n]].concat())
+            .transpose(-1, -2)
+            .reshape([numel(&[groups, n]), k, 1, 1]);
+        let y = x
+            .image_conv2d(
+                &w,
+                None,
+                Conv2dOptions {
+                    groups,
+                    ..Default::default()
+                },
+            )
+            .reshape([groups, n, m])
+            .transpose(-1, -2);
+        if a {
+            batch.push(m);
+        }
+        if b {
+            batch.push(n);
+        }
+        y.reshape(batch)
+    }
+}
