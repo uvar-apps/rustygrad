@@ -1,7 +1,9 @@
 //! CUDA C rendering, NVRTC compilation and launch on indexed devices.
 mod buffer;
 pub use buffer::CudaBuffer;
+mod queue;
 mod runtime;
+pub use queue::{Queue, Signal, Timestamp};
 pub use runtime::{DeviceInfo, Renderer, Target, device_count};
 mod fusion;
 pub(crate) use fusion::Fusion;

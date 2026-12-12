@@ -107,3 +107,30 @@ fn register_host_and_release() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn native_stream_signals_and_timestamps() -> Result<()> {
+    use cuda::{
+        Queue::{Compute, Copy},
+        Signal,
+    };
+    use std::time::Duration;
+    let t = Target::default();
+    assert_ne!(t.stream_handle(Compute)?, t.stream_handle(Copy)?);
+    let signal = Signal::new(t, u32::MAX - 1)?;
+    assert!(signal.wait_host(2, Duration::ZERO).is_err());
+    let start = t.timestamp(Compute)?;
+    signal.store(Compute, u32::MAX)?;
+    signal.wait(Copy, u32::MAX)?;
+    signal.store(Copy, 1)?;
+    signal.wait(Compute, 0)?;
+    let end = t.timestamp(Compute)?;
+    signal.wait_host(1, Duration::from_secs(5))?;
+    assert!(end.get()? >= start.get()?);
+    assert_eq!(signal.load(), 1);
+    signal.store_host(4);
+    signal.wait(Compute, 4)?;
+    t.join(Copy, Compute)?;
+    t.synchronize_queue(Copy)?;
+    Ok(())
+}
