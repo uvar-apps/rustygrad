@@ -932,6 +932,16 @@ impl Tensor {
         if self.0.id == value.0.id {
             return Ok(self);
         }
+        if value.ndim() > self.ndim()
+            || value
+                .shape()
+                .iter()
+                .rev()
+                .zip(self.shape().iter().rev())
+                .any(|(&v, &dst)| v != 1 && v != dst)
+        {
+            return Err("assignment does not broadcast to the destination shape".into());
+        }
         let value = value.expand(self.shape());
         #[cfg(feature = "cuda")]
         if self.device().is_cuda()

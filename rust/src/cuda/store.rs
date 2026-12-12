@@ -1,6 +1,6 @@
 //! A write consumes the destination storage and the complete new value.
 //! Invert movement operations so writes through a view preserve other cells.
-use crate::{Result, Tensor, tensor::Op};
+use crate::{DType, Result, Tensor, tensor::Op};
 
 impl Tensor {
     pub(crate) fn is_cuda_view(&self) -> bool {
@@ -83,8 +83,36 @@ impl Tensor {
                         .collect::<Vec<_>>();
                     value.shrink(&bounds)
                 }
-                Op::Unfold { .. } => {
-                    return Err("cannot assign through potentially overlapping windows".into());
+                Op::Unfold {
+                    axis,
+                    step,
+                    dilation,
+                } => {
+                    let (axis, step, dilation) = (*axis, *step, *dilation);
+                    // Two taps alias when their position differences obey
+                    // delta_window * step == delta_tap * dilation.
+                    let (mut g, mut b) = (step, dilation);
+                    while b != 0 {
+                        (g, b) = (b, g % b);
+                    }
+                    if view.shape()[axis] > dilation / g && view.size(-1) > step / g {
+                        return Err("cannot assign through overlapping windows".into());
+                    }
+                    // Fold the payload as unsigned bits to preserve signed zero
+                    // and NaNs. Every covered position has just one contributor.
+                    let bits = match value.element_size() {
+                        1 => DType::U8,
+                        2 => DType::U16,
+                        4 => DType::U32,
+                        8 => DType::U64,
+                        _ => unreachable!(),
+                    };
+                    let fold =
+                        |x: &Tensor| x.fold_gradient(axis, src.shape()[axis], step, dilation);
+                    let mask = fold(&src.scalar(1.).cast(DType::U8).expand(view.shape())).bool();
+                    let data = fold(&value.bitcast(bits)).cast(bits);
+                    mask.where_cond(&data, &src.bitcast(bits))
+                        .bitcast(src.dtype())
                 }
                 _ => unreachable!(),
             };
@@ -96,6 +124,7 @@ impl Tensor {
             base.device(),
             base.dtype(),
         );
+        crate::jit::record_cuda_store(&result);
         for view in path.into_iter().rev() {
             result = Self::new(
                 view.0.op.clone(),

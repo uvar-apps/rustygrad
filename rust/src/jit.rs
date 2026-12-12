@@ -181,13 +181,26 @@ impl Export {
         &self.specs
     }
     pub fn schedule(self) -> Result<Schedule> {
+        self.schedule_with_effects(Vec::new())
+    }
+    fn schedule_with_effects(self, effects: Vec<Tensor>) -> Result<Schedule> {
         let mut linear = Linear {
             specs: self.specs,
             steps: vec![],
             outputs: vec![],
         };
         let mut slots = HashMap::new();
-        for out in opt::optimize(&self.outputs)? {
+        // Preserve the order of explicit writes, including assignments whose
+        // result isn't returned. Interning pure reads across a store is invalid.
+        let outputs = if effects.is_empty() {
+            opt::optimize(&self.outputs)?
+        } else {
+            for write in effects {
+                linear.slot(&write, &mut slots)?;
+            }
+            self.outputs
+        };
+        for out in outputs {
             let slot = linear.slot(&out, &mut slots)?;
             linear.outputs.push((slot, TensorSpec::from(&out)));
         }
@@ -360,17 +373,53 @@ impl Linked<'_> {
 /// ```
 pub struct TinyJit<const N: usize, const M: usize>(Compiled);
 
+#[cfg(feature = "cuda")]
+thread_local! {
+    static STORES: std::cell::RefCell<Vec<Vec<Tensor>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(feature = "cuda")]
+pub(crate) fn record_cuda_store(write: &Tensor) {
+    STORES.with_borrow_mut(|stack| {
+        if let Some(writes) = stack.last_mut() {
+            writes.push(write.clone());
+        }
+    });
+}
+
+#[cfg(feature = "cuda")]
+fn capture_stores<T>(f: impl FnOnce() -> Result<T>) -> Result<(T, Vec<Tensor>)> {
+    // A nested capture or an early return must leave the outer trace intact.
+    struct Trace;
+    impl Drop for Trace {
+        fn drop(&mut self) {
+            STORES.with_borrow_mut(|stack| stack.pop());
+        }
+    }
+    STORES.with_borrow_mut(|stack| stack.push(Vec::new()));
+    let _trace = Trace;
+    let outputs = f()?;
+    Ok((
+        outputs,
+        STORES.with_borrow_mut(|stack| std::mem::take(stack.last_mut().unwrap())),
+    ))
+}
+
 impl<const N: usize, const M: usize> TinyJit<N, M> {
     pub fn capture(
         examples: [&Tensor; N],
         f: impl FnOnce([Tensor; N]) -> Result<[Tensor; M]>,
     ) -> Result<Self> {
         let inputs = std::array::from_fn(|i| examples[i].as_param(i));
+        #[cfg(feature = "cuda")]
+        let (outputs, effects) = capture_stores(|| f(inputs))?;
+        #[cfg(not(feature = "cuda"))]
+        let (outputs, effects) = (f(inputs)?, Vec::new());
         let graph = Export {
             specs: examples.into_iter().map(TensorSpec::from).collect(),
-            outputs: f(inputs)?.into(),
+            outputs: outputs.into(),
         };
-        Ok(Self(Tensor::compile(graph)?))
+        Ok(Self(graph.schedule_with_effects(effects)?.compile()?))
     }
     pub fn run(&self, inputs: [&Tensor; N]) -> Result<[Tensor; M]> {
         Ok(Tensor::run(&self.0, &inputs)?.try_into().unwrap())

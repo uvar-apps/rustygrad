@@ -226,3 +226,52 @@ fn writeback_through_views_and_replay() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn window_assignment_preserves_gaps_and_rejects_aliases() -> Result<()> {
+    let x = Tensor::arange(12).float().to(Device::Cuda).materialize()?;
+    let mut v = x.unfold(0, 2, 4, 2);
+    assert!(v.try_assign(&Tensor::ones([5]).to(Device::Cuda)).is_err());
+    let values = Tensor::from([[-0., 3.], [4., 6.], [7., 9.]]).to(Device::Cuda);
+    v.try_assign(&values)?.realize()?;
+    assert_eq!(
+        x.to_bytes()?,
+        Tensor::from([-0., 1., 3., 3., 4., 5., 6., 7., 7., 9., 9., 11.]).to_bytes()?
+    );
+    let mut overlapping = x.unfold(0, 3, 2, 2);
+    assert!(
+        overlapping
+            .try_assign(&Tensor::ones([]).to(Device::Cuda))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn jit_replays_writes_even_with_no_return_values() -> Result<()> {
+    let x = Tensor::arange(8).float().to(Device::Cuda).materialize()?;
+    let jit = TinyJit::capture([&x], |[a]| {
+        let mut v = a.narrow(0, 1, 3);
+        v.try_assign(&(&v + 10.))?;
+        let mut w = a.narrow(0, 3, 2);
+        w.try_assign(&(&w * 2.))?;
+        Ok([])
+    })?;
+    assert_eq!(x.to_vec()?, [0., 1., 2., 3., 4., 5., 6., 7.]);
+    jit.run([&x])?;
+    jit.run([&x])?;
+    assert_eq!(x.to_vec()?, [0., 21., 22., 72., 16., 5., 6., 7.]);
+    let y = x.zeros_like().materialize()?;
+    jit.run([&y])?;
+    assert_eq!(y.to_vec()?, [0., 10., 10., 20., 0., 0., 0., 0.]);
+    Ok(())
+}
+
+#[test]
+fn ptx_specialization_preserves_entry_names() -> Result<()> {
+    let src = ".version VERSION\n.target TARGET\n.visible .entry VERSION_TARGET() { ret; }";
+    let ptx = cuda::Renderer::Ptx.compile("sm_75", src)?;
+    assert!(ptx.starts_with(".version 7.5\n.target sm_75\n"));
+    assert!(ptx.contains(".entry VERSION_TARGET()"));
+    Ok(())
+}
