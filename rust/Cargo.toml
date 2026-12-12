@@ -9,11 +9,13 @@ publish = false
 [features]
 cuda = ["dep:cudarc"]
 opencl = ["dep:opencl3"]
+hevc = ["dep:ffmpeg-next"]
 
 [dependencies]
 cudarc = { version = "0.19.10", optional = true, default-features = false, features = [
     "std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"
 ] }
+ffmpeg-next = { version = "9.1.0", default-features = false, features = ["format"], optional = true }
 flate2 = "1.1.11"
 keccak = "0.2.3"
 ndarray = "0.17.2"

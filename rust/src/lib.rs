@@ -22,6 +22,8 @@ mod opencl;
 pub use custom::{CustomKernel, Keccak};
 mod engine;
 mod formula;
+#[cfg(feature = "hevc")]
+pub mod hevc;
 mod indexing;
 mod jit;
 mod linalg;
