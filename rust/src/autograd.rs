@@ -98,6 +98,8 @@ impl Tensor {
             Op::Flip(axes) => g.apply(Op::Flip(axes.clone()), g.shape().to_vec()),
             Op::Cast => g.cast(x.dtype()),
             Op::Copy => g.to(x.device()),
+            Op::Contiguous => g.clone(),
+            Op::ContiguousBackward => g.contiguous(),
             Op::Reshape => g.reshape(x.shape()),
             Op::Permute(order) => {
                 let mut inv = vec![0; order.len()];

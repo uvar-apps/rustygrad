@@ -41,7 +41,9 @@ impl Tensor {
             return Ok(buffer.clone());
         }
         let buffer = match self.0.op {
-            Op::Reshape | Op::Detach | Op::Bitcast => self.0.src[0].buffer()?,
+            Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
+                self.0.src[0].buffer()?
+            }
             Op::Copy => Rc::new(self.0.src[0].buffer()?.copy_to(self.device())?),
             Op::Buffer => return Err("cannot read a JIT input during capture".into()),
             _ => {
@@ -243,6 +245,7 @@ impl Kernel {
                 let x = &t.0.src[0];
                 (x, Some(op), numel(&x.shape()[..n]))
             }
+            Op::Contiguous => (&t.0.src[0], None, 1),
             _ => (t, None, 1),
         };
         let mut kernel = Self {
@@ -269,12 +272,16 @@ impl Kernel {
         let src = &t.0.src;
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
-            Op::Buffer | Op::Reduce(..) | Op::Copy | Op::Bitcast => ctx.load(t, index),
+            Op::Buffer | Op::Contiguous | Op::Reduce(..) | Op::Copy | Op::Bitcast => {
+                ctx.load(t, index)
+            }
             _ if t.is_realized() || ctx.staged.contains(&t.0.id) => ctx.load(t, index),
             Op::Const(c) => Instr::Const(*c),
             Op::Arange => Instr::Index(index),
             Op::Cast => Instr::Cast(self.emit(&src[0], index, ctx)),
-            Op::Reshape | Op::Detach => return self.emit(&src[0], index, ctx),
+            Op::Reshape | Op::Detach | Op::ContiguousBackward => {
+                return self.emit(&src[0], index, ctx);
+            }
             Op::Pad(_) if src[0].numel() == 0 => Instr::Const(t.dtype().cast(Scalar::Int(0))),
             Op::Expand | Op::Permute(_) | Op::Shrink(_) | Op::Pad(_) | Op::Flip(_) => {
                 let mapping = View::new(t, index);

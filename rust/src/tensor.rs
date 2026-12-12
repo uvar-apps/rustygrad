@@ -60,6 +60,8 @@ pub(crate) enum Op {
     Flip(Vec<usize>),
     Copy,
     Detach,
+    Contiguous,
+    ContiguousBackward,
     Reshape,
     Permute(Vec<usize>),
     Expand,
@@ -830,3 +832,49 @@ binary_op!(Div, div, |a: &Tensor, b: &Tensor| {
     let dtype = if t.is_float() { t } else { DType::F32 };
     a.cast(dtype) * b.cast(dtype).reciprocal()
 });
+
+impl Tensor {
+    /// Create an independent contiguous allocation, preserving gradients.
+    pub fn contiguous(&self) -> Self {
+        self.apply(Op::Contiguous, self.shape().to_vec())
+    }
+    pub fn contiguous_backward(&self) -> Self {
+        self.apply(Op::ContiguousBackward, self.shape().to_vec())
+    }
+    /// Rust handles share immutable graphs. A replacement affects this handle only.
+    pub fn replace(&mut self, value: &Self) -> &mut Self {
+        assert_eq!(self.shape(), value.shape());
+        *self = value.clone();
+        self
+    }
+    pub fn assign(&mut self, value: &Self) -> &mut Self {
+        assert_eq!(self.dtype(), value.dtype());
+        assert_eq!(self.device(), value.device());
+        self.replace(&value.expand(self.shape()))
+    }
+    pub fn to_(&mut self, device: Device) -> &mut Self {
+        self.replace(&self.to(device))
+    }
+    /// Reserve fresh storage, initialized to zero for memory safety.
+    pub fn empty(shape: impl AsRef<[usize]>, dtype: DType, device: Device) -> Self {
+        Self::zeros(shape).cast(dtype).to(device).contiguous()
+    }
+    pub fn empty_like(&self) -> Self {
+        Self::empty(self.shape(), self.dtype(), self.device())
+    }
+    pub fn const_like(&self, value: f32) -> Self {
+        self.full_like(value)
+    }
+    pub fn sequential(&self, layers: &[&dyn Fn(&Self) -> Self]) -> Self {
+        layers.iter().fold(self.clone(), |x, f| f(&x))
+    }
+    pub fn usum(&self, values: &[&Self]) -> Self {
+        values.iter().fold(self.clone(), |a, &b| a + b)
+    }
+    pub fn uprod(&self, values: &[&Self]) -> Self {
+        values.iter().fold(self.clone(), |a, &b| a * b)
+    }
+    pub fn uand(&self, values: &[&Self]) -> Self {
+        values.iter().fold(self.clone(), |a, &b| a.bitwise_and(b))
+    }
+}

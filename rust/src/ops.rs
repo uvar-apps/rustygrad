@@ -115,18 +115,26 @@ impl Tensor {
         up.where_cond(&(&t + self.sign()), &t)
     }
     pub fn abs(&self) -> Self {
-        if self.dtype().is_unsigned() {
+        if self.dtype().is_unsigned() || self.dtype() == crate::DType::Bool {
             self.clone()
         } else {
             self.maximum(&(-self))
         }
+    }
+    pub fn copysign(&self, rhs: &Self) -> Self {
+        let dtype = self.dtype().promote(rhs.dtype());
+        let (mag, b) = (self.cast(dtype).abs(), rhs.cast(dtype));
+        let neg = b
+            .less(&b.scalar(0.))
+            .bitwise_or(&b.reciprocal().less(&b.scalar(0.)));
+        neg.where_cond(&(-&mag), &mag)
     }
     pub fn sign(&self) -> Self {
         let zero = self.scalar(0.);
         self.greater(&zero).cast(self.dtype()) - self.less(&zero).cast(self.dtype())
     }
     pub fn minimum(&self, rhs: &Self) -> Self {
-        if self.dtype().is_unsigned() || rhs.dtype().is_unsigned() {
+        if !self.is_floating_point() || !rhs.is_floating_point() {
             self.less(rhs).where_cond(self, rhs)
         } else {
             -(-self).maximum(&(-rhs))

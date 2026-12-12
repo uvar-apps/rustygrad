@@ -29,7 +29,9 @@ impl Capture {
         let step = match &t.0.op {
             _ if t.is_realized() => Step::Fixed(t.buffer()?),
             Op::Buffer => return Err("unbound JIT input".into()),
-            Op::Reshape | Op::Detach | Op::Bitcast => return self.slot(&t.0.src[0]),
+            Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
+                return self.slot(&t.0.src[0]);
+            }
             Op::Copy => Step::Copy(self.slot(&t.0.src[0])?, t.device()),
             _ => {
                 let (program, args) = Program::lower(t)?;
