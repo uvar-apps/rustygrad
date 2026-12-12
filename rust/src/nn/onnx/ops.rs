@@ -586,29 +586,8 @@ impl Step {
                 );
                 mask.where_cond(&z()?.select(0, 1), &z()?.select(0, 0))
             }
-            "Dropout" => {
-                if args
-                    .opt(2)
-                    .map(Tensor::item_as::<bool>)
-                    .transpose()?
-                    .unwrap_or(false)
-                {
-                    return Err("training Dropout is unsupported".into());
-                }
-                return Ok(vec![x.clone(), x.ones_like().bool()]);
-            }
-            "BatchNormalization" => {
-                if n.int("training_mode", 0) != 0 {
-                    return Err("training BatchNormalization is unsupported".into());
-                }
-                x.batchnorm(
-                    Some(y()?),
-                    Some(z()?),
-                    args.get(3)?,
-                    &(args.get(4)? + eps).rsqrt(),
-                    1,
-                )
-            }
+            "Dropout" => return n.dropout(&args, opset),
+            "BatchNormalization" => return n.batch_norm(&args, opset),
             "InstanceNormalization" => {
                 let axes: Vec<_> = (2..x.ndim() as isize).collect();
                 let mut shape = vec![1; x.ndim()];

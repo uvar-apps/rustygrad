@@ -103,3 +103,21 @@ fixture("loss", [node("SoftmaxCrossEntropyLoss",["x","labels","w"],["loss","log"
 
 fixture("rotary", [node("RotaryEmbedding",["x","cos","sin","pos"],["out"],num_heads=2,interleaved=1)],
   rand(2,3,8),[info("out",[2,3,8])],{"cos":rand(8,2),"sin":rand(8,2),"pos":[[0,1,2],[1,2,3]]},version=23)
+
+fixture("batch_training", [
+  node("BatchNormalization",["x","w","b","mean","var"],["normalized","next_mean","next_var"],training_mode=1,momentum=0.65),
+  node("Dropout",["normalized","ratio","training"],["out","mask"],seed=19)],
+  rand(2,3,2,4),[info("out",[2,3,2,4]),info("mask",[2,3,2,4],T.BOOL),info("next_mean",[3]),info("next_var",[3])],
+  {"w":rand(3),"b":rand(3),"mean":rand(3),"var":np.abs(rand(3)), "ratio":np.float32(0.),"training":True},tinygrad=True)
+
+# A nonzero ratio exercises the same legacy seeded mask as tinygrad.
+# ONNX Runtime uses a different random sequence.
+data = rand(17,31)
+drop = h.make_graph([node("Dropout", ["x","ratio","training"], ["out","mask"],seed=71)], "dropout",
+                    [info("x",[17,31])], [info("out",[17,31]),info("mask",[17,31],T.BOOL)],
+                    [nh.from_array(np.float32(0.25),"ratio"),nh.from_array(np.array(True),"training")])
+drop_model = h.make_model(drop, opset_imports=[h.make_opsetid("",18)])
+onnx.checker.check_model(drop_model)
+onnx.save_model(drop_model, root/"dropout.onnx", save_as_external_data=True, all_tensors_to_one_file=True, location="dropout.bin", size_threshold=0)
+expected_drop = OnnxRunner(root/"dropout.onnx")({"x":Tensor(data)})
+nn.state.safe_save({"x":Tensor(data), "out":expected_drop["out"], "mask":expected_drop["mask"]}, root/"dropout.safetensors")

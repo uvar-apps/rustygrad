@@ -43,6 +43,8 @@ fn python_onnx() -> Result<()> {
         "channel",
         "loss",
         "rotary",
+        "batch_training",
+        "dropout",
     ] {
         let path = dir.path().join(format!("{name}.onnx"));
         let mut state = safe_load(dir.path().join(format!("{name}.safetensors")))?;
