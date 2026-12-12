@@ -131,7 +131,7 @@ impl Allocation {
 
 pub(crate) struct Program {
     pipeline: Option<ComputePipeline>,
-    bytes: usize,
+    pub(crate) bytes: usize,
     groups: [u32; 2],
     special: bool,
 }
@@ -212,9 +212,12 @@ impl Program {
             bytes,
         })
     }
-    pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Allocation> {
+    pub fn run(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<Allocation> {
         let ctx = runtime()?;
-        let output = Allocation::new(ctx, self.bytes)?;
+        let output = match reuse {
+            Some(Buffer::WebGpu(data)) if data.bytes == self.bytes => data,
+            _ => Allocation::new(ctx, self.bytes)?,
+        };
         let Some(pipeline) = &self.pipeline else {
             return Ok(output);
         };

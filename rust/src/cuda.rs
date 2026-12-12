@@ -61,7 +61,7 @@ fn compile(src: String) -> Result<CudaFunction> {
 
 pub(crate) struct Program {
     launch: Option<(CudaFunction, LaunchConfig)>,
-    size: usize,
+    pub(crate) size: usize,
 }
 
 impl Program {
@@ -107,13 +107,16 @@ impl Program {
         })
     }
 
-    pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<CudaSlice<u8>> {
+    pub fn run(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<CudaSlice<u8>> {
         let stream = stream()?;
         let Some((func, cfg)) = &self.launch else {
             return Ok(stream.null()?);
         };
         // SAFETY: generated and custom kernels must initialize the full output.
-        let mut out = unsafe { stream.alloc::<u8>(self.size)? };
+        let mut out = match reuse {
+            Some(Buffer::Cuda(data)) if data.len() == self.size => data,
+            _ => unsafe { stream.alloc::<u8>(self.size)? },
+        };
         let mut args = stream.launch_builder(func);
         args.arg(&mut out);
         for input in inputs {

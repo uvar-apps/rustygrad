@@ -357,7 +357,40 @@ impl Program {
         Ok((plan.compile()?, inputs))
     }
 
+    pub fn storage(&self) -> Option<(Device, usize)> {
+        Some(match self {
+            Self::Null | Self::DiskRange(..) => return None,
+            Self::Cpu(kernel) => (
+                Device::Cpu,
+                kernel.size.checked_mul(kernel.dtype.itemsize())?,
+            ),
+            Self::Custom(_, size) => (Device::Cpu, *size),
+            #[cfg(feature = "clang")]
+            Self::Clang(p) => (Device::Cpu, p.bytes),
+            #[cfg(feature = "webgpu")]
+            Self::WebGpu(p) => (Device::WebGpu, p.bytes),
+            #[cfg(feature = "opencl")]
+            Self::Cl(p) => (Device::Cl, p.bytes),
+            #[cfg(feature = "cuda")]
+            Self::Cuda(p) => (Device::Cuda, p.size),
+        })
+    }
+
     pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
+        self.run_into(inputs, None)
+    }
+
+    pub fn run_into(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<Rc<Buffer>> {
+        // A CPU copy to NPY may still share the underlying byte vector.
+        fn cpu(reuse: Option<Buffer>, size: usize) -> Vec<u8> {
+            if let Some(Buffer::Cpu(data)) = reuse
+                && data.len() == size
+                && let Ok(data) = Rc::try_unwrap(data)
+            {
+                return data;
+            }
+            vec![0; size]
+        }
         Ok(Rc::new(match self {
             Self::Null => Buffer::Null,
             Self::DiskRange(start, len) => {
@@ -367,8 +400,18 @@ impl Program {
                 Buffer::Disk(file.slice(*start, *len)?)
             }
             #[cfg(feature = "clang")]
-            Self::Clang(program) => Buffer::Cpu(Rc::new(program.run(inputs)?)),
-            Self::Cpu(kernel) => Buffer::Cpu(Rc::new(kernel.run_cpu(inputs))),
+            Self::Clang(program) => {
+                Buffer::Cpu(Rc::new(program.run(inputs, cpu(reuse, program.bytes))?))
+            }
+            Self::Cpu(kernel) => {
+                let size = kernel
+                    .size
+                    .checked_mul(kernel.dtype.itemsize())
+                    .ok_or("output too large")?;
+                let mut output = cpu(reuse, size);
+                kernel.run_cpu(inputs, &mut output);
+                Buffer::Cpu(Rc::new(output))
+            }
             Self::Custom(kernel, size) => {
                 let bytes: Vec<_> = inputs
                     .iter()
@@ -377,16 +420,17 @@ impl Program {
                         _ => unreachable!(),
                     })
                     .collect();
-                let mut output = vec![0; *size];
+                let mut output = cpu(reuse, *size);
+                output.fill(0);
                 kernel.cpu(&bytes, &mut output)?;
                 Buffer::Cpu(Rc::new(output))
             }
             #[cfg(feature = "webgpu")]
-            Self::WebGpu(program) => Buffer::WebGpu(program.run(inputs)?),
+            Self::WebGpu(program) => Buffer::WebGpu(program.run(inputs, reuse)?),
             #[cfg(feature = "opencl")]
-            Self::Cl(program) => Buffer::Cl(program.run(inputs)?),
+            Self::Cl(program) => Buffer::Cl(program.run(inputs, reuse)?),
             #[cfg(feature = "cuda")]
-            Self::Cuda(program) => Buffer::Cuda(program.run(inputs)?),
+            Self::Cuda(program) => Buffer::Cuda(program.run(inputs, reuse)?),
         }))
     }
 }
@@ -501,9 +545,8 @@ impl Kernel {
         val
     }
 
-    fn run_cpu(&self, inputs: &[Rc<Buffer>]) -> Vec<u8> {
+    fn run_cpu(&self, inputs: &[Rc<Buffer>], out: &mut [u8]) {
         let size = self.dtype.itemsize();
-        let mut out = vec![0; self.size.checked_mul(size).expect("byte size overflow")];
         let mut indices = vec![(0, true); self.views.len() + 1];
         let mut v = vec![Scalar::Int(0); self.code.len()];
         for (gid, result) in out.chunks_exact_mut(size).enumerate() {
@@ -550,7 +593,6 @@ impl Kernel {
             }
             self.dtype.encode(acc, result);
         }
-        out
     }
 }
 

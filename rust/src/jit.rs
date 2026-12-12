@@ -1,4 +1,5 @@
 //! Graph export, scheduling, device compilation, linking and repeated execution.
+mod memory;
 use crate::{
     DType, Device, Result, Tensor,
     engine::{Buffer, Plan, Program},
@@ -54,6 +55,7 @@ pub struct Schedule(Linear<Plan>);
 pub struct Compiled {
     linear: Linear<Program>,
     last_use: Vec<usize>,
+    reuse: Vec<Option<usize>>,
 }
 pub struct Linked<'a> {
     compiled: &'a Compiled,
@@ -261,6 +263,7 @@ impl Schedule {
         for &(slot, _) in &outputs {
             last_use[slot] = programs.len();
         }
+        let reuse = memory::plan(&programs, specs.len(), &mut last_use);
         Ok(Compiled {
             linear: Linear {
                 specs,
@@ -268,7 +271,15 @@ impl Schedule {
                 outputs,
             },
             last_use,
+            reuse,
         })
+    }
+}
+
+impl Compiled {
+    /// Number of kernel outputs assigned to a previous temporary's storage.
+    pub fn planned_reuses(&self) -> usize {
+        self.reuse.iter().flatten().count()
     }
 }
 
@@ -292,7 +303,10 @@ impl Linked<'_> {
                     // The same buffer can supply multiple arguments, e.g. through
                     // views. Only release it once every argument is bound.
                     args.extend(indices.iter().map(|&i| slots[i].as_ref().unwrap().clone()));
-                    let out = program.run(&args)?;
+                    let storage = compiled.reuse[n]
+                        .and_then(|slot| slots[slot].take())
+                        .and_then(|b| Rc::try_unwrap(b).ok());
+                    let out = program.run_into(&args, storage)?;
                     args.clear();
                     for &i in indices {
                         if compiled.last_use[i] == n {

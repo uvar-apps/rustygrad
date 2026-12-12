@@ -87,6 +87,8 @@ fn main() -> Result<()> {
 | [nn](src/nn.rs), [optimizers](src/nn/optim.rs) | Build layers and update parameters. Use an optimizer's `capture` method for compiled training with reusable moment buffers. |
 | [state](src/nn/state.rs), [GGUF](src/llm/gguf.rs) | Read checkpoints and keep packed weights on disk until transfer. |
 
+[The memory planner](src/jit/memory.rs) tracks the last use of each temporary in a compiled graph. It reuses equal-sized buffers on the same device when ownership permits. `Compiled::planned_reuses()` reports the number of assignments. Set `NO_MEMORY_PLANNER=1` before compilation to disable reuse.
+
 Cloning a Rust handle shares its graph. Use `clone_to(device)` for an independent allocation. `realize()` caches storage while preserving differentiation. `materialize()` starts a fresh leaf. `backward()` returns a separate gradient map for each scalar loss. Use `backward_with()` for an explicit seed. Optimizers replace the handles passed by mutable reference. Preserve their order between steps.
 
 [DType](src/dtype.rs) covers all 17 concrete scalar storage formats. Use `Tensor::from_slice` and `to_vec_as::<T>()` for typed data, `to_vec()` for float32 conversion and `to_bytes()` to preserve storage bits. Shape errors generally panic. Execution and file errors return `Result`.

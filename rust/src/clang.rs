@@ -87,7 +87,7 @@ fn compile(source: String) -> Result<Arc<Compiled>> {
 
 pub(crate) struct Program {
     compiled: Option<Arc<Compiled>>,
-    bytes: usize,
+    pub(crate) bytes: usize,
     itemsize: usize,
     sizes: Vec<usize>,
     work: usize,
@@ -112,8 +112,8 @@ impl Program {
             work: kernel.size.saturating_mul(kernel.count),
         })
     }
-    pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Vec<u8>> {
-        let mut output = vec![0u8; self.bytes];
+    pub fn run(&self, inputs: &[Rc<Buffer>], mut output: Vec<u8>) -> Result<Vec<u8>> {
+        assert_eq!(output.len(), self.bytes);
         let Some(code) = &self.compiled else {
             return Ok(output);
         };

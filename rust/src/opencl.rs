@@ -98,7 +98,7 @@ impl Allocation {
 
 pub(crate) struct Program {
     kernel: Option<Rc<ClKernel>>,
-    bytes: usize,
+    pub(crate) bytes: usize,
     global: usize,
     local: usize,
 }
@@ -160,8 +160,11 @@ impl Program {
         })
     }
 
-    pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Allocation> {
-        let out = Allocation::empty(self.bytes)?;
+    pub fn run(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<Allocation> {
+        let out = match reuse {
+            Some(Buffer::Cl(data)) if data.len == self.bytes => data,
+            _ => Allocation::empty(self.bytes)?,
+        };
         let Some(kernel) = &self.kernel else {
             return Ok(out);
         };

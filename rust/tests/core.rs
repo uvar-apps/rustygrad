@@ -478,3 +478,42 @@ fn compiled_training_steps_match_eager_updates() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn jit_memory_plan() -> Result<()> {
+    let disabled = std::env::var("NO_MEMORY_PLANNER").as_deref() == Ok("1");
+    for device in devices() {
+        let x = Tensor::from([1., 2., 3.]).to(device).materialize()?;
+        let a = (&x + 1.).contiguous();
+        let b = (&a + &a).contiguous();
+        let c = (&b + 2.).contiguous();
+        let d = (&c * 3.).contiguous();
+        let (graph, inputs) = Tensor::export(&[&d, &x, &d])?;
+        assert_eq!(inputs.len(), 1);
+        let compiled = Tensor::compile(graph)?;
+        assert_eq!(compiled.planned_reuses(), if disabled { 0 } else { 2 });
+        let first = Tensor::run(&compiled, &[&x])?;
+        let second = Tensor::run(&compiled, &[&first[0]])?;
+        assert_eq!(first[0].to_vec()?, [18., 24., 30.]);
+        assert_eq!(first[1].to_vec()?, [1., 2., 3.]);
+        assert_eq!(first[2].to_vec()?, [18., 24., 30.]);
+        assert_eq!(second[0].to_vec()?, [120., 156., 192.]);
+        assert_eq!(second[1].to_vec()?, [18., 24., 30.]);
+        assert_eq!(x.to_vec()?, [1., 2., 3.]);
+    }
+    Ok(())
+}
+
+#[test]
+fn jit_memory_plan_protects_shared_host_storage() -> Result<()> {
+    let x = Tensor::from([1., 2., 3.]);
+    let a = (&x + 1.).contiguous();
+    let copy = a.to(Device::Npy);
+    let b = (&a * 2.).contiguous();
+    let c = (&b + 1.).contiguous();
+    let (graph, _) = Tensor::export(&[&copy, &c])?;
+    let out = Tensor::run(&Tensor::compile(graph)?, &[&x])?;
+    assert_eq!(out[0].to_vec()?, [2., 3., 4.]);
+    assert_eq!(out[1].to_vec()?, [5., 7., 9.]);
+    Ok(())
+}
