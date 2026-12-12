@@ -2,12 +2,12 @@
 use crate::{DType, Device, Result, Tensor, TensorSpec, TinyJit, tensor::Op};
 use std::{
     collections::{BTreeMap, HashMap, hash_map::Entry},
-    ops::{Add, Div, Mul},
+    ops::{Add, Div, Mul, Rem, Sub},
     rc::Rc,
 };
 
 /// Variables with the same name are unified across all arguments of a call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Variable {
     name: Rc<str>,
     min: usize,
@@ -38,7 +38,7 @@ impl Variable {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Bound {
     pub variable: Variable,
     value: usize,
@@ -57,10 +57,18 @@ impl Bound {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Bindings(BTreeMap<Rc<str>, Bound>);
 impl Bindings {
+    pub fn new(values: impl IntoIterator<Item = Bound>) -> Result<Self> {
+        let mut out = Self::default();
+        for b in values {
+            out.insert(b)?;
+        }
+        Ok(out)
+    }
     pub fn insert(&mut self, b: Bound) -> Result<()> {
+        b.variable.bind(b.value)?;
         if let Some(prev) = self.0.get(&b.variable.name)
             && (prev.variable != b.variable || prev.value != b.value)
         {
@@ -79,15 +87,20 @@ impl Bindings {
     }
 }
 
-/// Nonnegative, monotonic shape expressions. Bind each variable on a bare
-/// input dimension before using it in a derived dimension.
-#[derive(Clone, Debug)]
+/// Checked nonnegative shape and index expressions. Interval bounds are
+/// conservative when two operands depend on the same variable.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Dim {
     Fixed(usize),
     Variable(Variable),
     Add(Box<Self>, Box<Self>),
     Mul(Box<Self>, Box<Self>),
     Div(Box<Self>, usize),
+    Sub(Box<Self>, Box<Self>),
+    Rem(Box<Self>, usize),
+    CeilDiv(Box<Self>, usize),
+    Min(Box<Self>, Box<Self>),
+    Max(Box<Self>, Box<Self>),
 }
 impl From<usize> for Dim {
     fn from(n: usize) -> Self {
@@ -97,52 +110,143 @@ impl From<usize> for Dim {
 impl<T: Into<Dim>> Add<T> for Dim {
     type Output = Self;
     fn add(self, b: T) -> Self {
-        Self::Add(Box::new(self), Box::new(b.into()))
+        match (self, b.into()) {
+            (Self::Fixed(0), b) | (b, Self::Fixed(0)) => b,
+            (a, b) => Self::Add(Box::new(a), Box::new(b)),
+        }
     }
 }
 impl<T: Into<Dim>> Mul<T> for Dim {
     type Output = Self;
     fn mul(self, b: T) -> Self {
-        Self::Mul(Box::new(self), Box::new(b.into()))
+        match (self, b.into()) {
+            (Self::Fixed(1), b) | (b, Self::Fixed(1)) => b,
+            (a, b) => Self::Mul(Box::new(a), Box::new(b)),
+        }
     }
 }
 impl Div<usize> for Dim {
     type Output = Self;
     fn div(self, b: usize) -> Self {
-        assert!(b > 0);
-        Self::Div(Box::new(self), b)
+        if b == 1 {
+            self
+        } else {
+            Self::Div(Box::new(self), b)
+        }
+    }
+}
+impl<T: Into<Dim>> Sub<T> for Dim {
+    type Output = Self;
+    fn sub(self, b: T) -> Self {
+        Self::Sub(Box::new(self), Box::new(b.into()))
+    }
+}
+impl Rem<usize> for Dim {
+    type Output = Self;
+    fn rem(self, b: usize) -> Self {
+        Self::Rem(Box::new(self), b)
     }
 }
 impl Dim {
-    fn evaluate(&self, bindings: Option<&Bindings>) -> Result<usize> {
+    pub fn ceil_div(self, rhs: usize) -> Self {
+        Self::CeilDiv(Box::new(self), rhs)
+    }
+    pub fn min(self, rhs: impl Into<Dim>) -> Self {
+        Self::Min(Box::new(self), Box::new(rhs.into()))
+    }
+    pub fn max(self, rhs: impl Into<Dim>) -> Self {
+        Self::Max(Box::new(self), Box::new(rhs.into()))
+    }
+
+    fn interval(&self, bindings: Option<&Bindings>) -> Result<(usize, usize)> {
+        let eval = |d: &Dim| d.interval(bindings);
         Ok(match self {
-            Self::Fixed(n) => *n,
+            Self::Fixed(n) => (*n, *n),
             Self::Variable(v) => match bindings {
-                Some(b) => b.get(v)?,
-                None => v.max,
+                Some(b) => {
+                    let n = b.get(v)?;
+                    (n, n)
+                }
+                None => (v.min, v.max),
             },
-            Self::Add(a, b) => a
-                .evaluate(bindings)?
-                .checked_add(b.evaluate(bindings)?)
-                .ok_or("dimension overflow")?,
-            Self::Mul(a, b) => a
-                .evaluate(bindings)?
-                .checked_mul(b.evaluate(bindings)?)
-                .ok_or("dimension overflow")?,
-            Self::Div(a, b) => a
-                .evaluate(bindings)?
-                .checked_div(*b)
-                .ok_or("zero shape divisor")?,
+            Self::Add(a, b)
+            | Self::Mul(a, b)
+            | Self::Min(a, b)
+            | Self::Max(a, b)
+            | Self::Sub(a, b) => {
+                let (al, ah) = eval(a)?;
+                let (bl, bh) = eval(b)?;
+                match self {
+                    Self::Add(..) => (
+                        al.checked_add(bl).ok_or("dimension overflow")?,
+                        ah.checked_add(bh).ok_or("dimension overflow")?,
+                    ),
+                    Self::Mul(..) => (
+                        al.checked_mul(bl).ok_or("dimension overflow")?,
+                        ah.checked_mul(bh).ok_or("dimension overflow")?,
+                    ),
+                    Self::Min(..) => (al.min(bl), ah.min(bh)),
+                    Self::Max(..) => (al.max(bl), ah.max(bh)),
+                    _ if a == b => (0, 0),
+                    _ => (
+                        al.saturating_sub(bh),
+                        ah.checked_sub(bl).ok_or("negative dimension")?,
+                    ),
+                }
+            }
+            Self::Div(a, b) | Self::CeilDiv(a, b) | Self::Rem(a, b) => {
+                let (l, h) = eval(a)?;
+                if *b == 0 {
+                    return Err("zero shape divisor".into());
+                }
+                match self {
+                    Self::Div(..) => (l / b, h / b),
+                    Self::CeilDiv(..) => (l.div_ceil(*b), h.div_ceil(*b)),
+                    _ if l / b == h / b => (l % b, h % b),
+                    _ => (0, b - 1),
+                }
+            }
         })
     }
     pub fn resolve(&self, bindings: &Bindings) -> Result<usize> {
-        self.evaluate(Some(bindings))
+        Ok(self.interval(Some(bindings))?.0)
+    }
+    pub fn minimum(&self) -> Result<usize> {
+        Ok(self.interval(None)?.0)
     }
     pub fn maximum(&self) -> Result<usize> {
-        self.evaluate(None)
+        Ok(self.interval(None)?.1)
+    }
+
+    // Invert only one-to-one constraints. A floor division or remainder may
+    // have many solutions, so require another dimension or an explicit value.
+    fn infer(&self, n: usize, b: &mut Bindings) -> Result<()> {
+        match self {
+            Self::Variable(v) => b.insert(v.bind(n)?)?,
+            Self::Add(l, r) | Self::Sub(l, r) | Self::Mul(l, r) => {
+                let (known, unknown, left) = match (l.resolve(b), r.resolve(b)) {
+                    (Ok(k), Err(_)) => (k, r, true),
+                    (Err(_), Ok(k)) => (k, l, false),
+                    _ => return Ok(()),
+                };
+                let value = match self {
+                    Self::Add(..) => n.checked_sub(known),
+                    Self::Sub(..) if left => known.checked_sub(n),
+                    Self::Sub(..) => n.checked_add(known),
+                    _ if known == 0 => return Ok(()),
+                    _ if n.is_multiple_of(known) => Some(n / known),
+                    _ => None,
+                }
+                .ok_or("unsatisfiable dimension")?;
+                unknown.infer(value, b)?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct InputSpec {
     pub shape: Vec<Dim>,
     pub device: Device,
@@ -157,7 +261,13 @@ impl InputSpec {
         }
     }
     pub fn max_shape(&self) -> Result<Vec<usize>> {
-        self.shape.iter().map(Dim::maximum).collect()
+        let shape = self
+            .shape
+            .iter()
+            .map(Dim::maximum)
+            .collect::<Result<Vec<_>>>()?;
+        checked_shape(&shape)?;
+        Ok(shape)
     }
     pub fn resolve(&self, b: &Bindings) -> Result<TensorSpec> {
         Ok(TensorSpec {
@@ -183,13 +293,77 @@ impl InputSpec {
     }
 }
 
+fn checked_shape(shape: &[usize]) -> Result<usize> {
+    shape
+        .iter()
+        .rev()
+        .try_fold(1usize, |a, &b| a.checked_mul(b))
+        .ok_or_else(|| "symbolic shape overflow".into())
+}
 impl Tensor {
+    /// Half-open slices. A bound relative to the end can be expressed as
+    /// `width.dim() - k` and is checked before any GPU work is submitted.
+    pub fn shrink_symbolic(&self, bounds: &[(Dim, Dim)], bindings: &Bindings) -> Result<Self> {
+        if bounds.len() != self.ndim() {
+            return Err("symbolic slice rank mismatch".into());
+        }
+        let mut ranges = Vec::new();
+        let mut maxima = Vec::new();
+        for ((l, h), &size) in bounds.iter().zip(self.shape()) {
+            let (start, end) = (l.resolve(bindings)?, h.resolve(bindings)?);
+            if start > end || end > size {
+                return Err("invalid symbolic slice".into());
+            }
+            ranges.push((start, end));
+            maxima.push((h.clone() - l.clone()).maximum()?);
+        }
+        checked_shape(&maxima)?;
+        let x = self.shrink(&ranges);
+        Ok(x.apply(Op::Bounded(maxima), x.shape().to_vec()))
+    }
+    pub fn pad_symbolic(&self, padding: &[(Dim, Dim)], bindings: &Bindings) -> Result<Self> {
+        if padding.len() != self.ndim() {
+            return Err("symbolic padding rank mismatch".into());
+        }
+        let mut pads = Vec::new();
+        let mut maxima = Vec::new();
+        for ((l, r), &n) in padding.iter().zip(self.max_shape()) {
+            pads.push((l.resolve(bindings)?, r.resolve(bindings)?));
+            maxima.push((l.clone() + n + r.clone()).maximum()?);
+        }
+        checked_shape(&maxima)?;
+        let x = self.pad(&pads);
+        Ok(x.apply(Op::Bounded(maxima), x.shape().to_vec()))
+    }
+    pub fn expand_symbolic(&self, shape: &[Dim], bindings: &Bindings) -> Result<Self> {
+        let values = shape
+            .iter()
+            .map(|s| s.resolve(bindings))
+            .collect::<Result<Vec<_>>>()?;
+        let maxima = shape.iter().map(Dim::maximum).collect::<Result<Vec<_>>>()?;
+        checked_shape(&maxima)?;
+        if values.len() < self.ndim()
+            || self
+                .shape()
+                .iter()
+                .rev()
+                .zip(values.iter().rev())
+                .any(|(&a, &b)| a != 1 && a != b)
+        {
+            return Err("invalid symbolic expansion".into());
+        }
+        Ok(self.expand(&values).apply(Op::Bounded(maxima), values))
+    }
     pub fn reshape_symbolic(&self, shape: &[Dim], bindings: &Bindings) -> Result<Self> {
         let values = shape
             .iter()
             .map(|s| s.resolve(bindings))
             .collect::<Result<Vec<_>>>()?;
         let maxima = shape.iter().map(Dim::maximum).collect::<Result<Vec<_>>>()?;
+        checked_shape(&maxima)?;
+        if checked_shape(&values)? != self.numel() {
+            return Err("symbolic reshape changes element count".into());
+        }
         Ok(self.reshape(&values).apply(Op::Bounded(maxima), values))
     }
 }
@@ -199,7 +373,7 @@ impl Tensor {
 pub struct SymbolicJit<F, const N: usize, const M: usize> {
     specs: [InputSpec; N],
     capture: F,
-    cache: HashMap<[Vec<usize>; N], TinyJit<N, M>>,
+    cache: HashMap<Bindings, TinyJit<N, M>>,
 }
 impl<F, const N: usize, const M: usize> SymbolicJit<F, N, M>
 where
@@ -215,28 +389,57 @@ where
     pub fn specializations(&self) -> usize {
         self.cache.len()
     }
+    /// Count distinct live driver functions, including any optimized variants.
+    #[cfg(feature = "cuda")]
+    pub fn cuda_function_count(&self) -> usize {
+        self.cache
+            .values()
+            .flat_map(TinyJit::cuda_functions)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
     pub fn clear(&mut self) {
         self.cache.clear();
     }
     pub fn run(&mut self, inputs: [&Tensor; N]) -> Result<[Tensor; M]> {
-        let mut bindings = Bindings::default();
+        self.run_with(inputs, &Bindings::default())
+    }
+    /// Bind values that do not appear directly in an input shape, including
+    /// slice offsets and scalars. They participate in the trace cache key.
+    pub fn run_with(&mut self, inputs: [&Tensor; N], explicit: &Bindings) -> Result<[Tensor; M]> {
+        let mut bindings = explicit.clone();
         for (t, s) in inputs.iter().zip(&self.specs) {
             s.bind(t, &mut bindings)?;
+        }
+        loop {
+            let before = bindings.0.len();
+            for (t, s) in inputs.iter().zip(&self.specs) {
+                for (d, &n) in s.shape.iter().zip(t.shape()) {
+                    d.infer(n, &mut bindings)?;
+                }
+            }
+            if bindings.0.len() == before {
+                break;
+            }
         }
         for (&t, s) in inputs.iter().zip(&self.specs) {
             if s.resolve(&bindings)?.shape != t.shape() {
                 return Err("input shape constraint failed".into());
             }
         }
-        let key = inputs.map(|t| t.shape().to_vec());
+        let key = bindings.clone();
         let schedule = match self.cache.entry(key) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(TinyJit::capture(inputs, |mut params| {
-                for (t, s) in params.iter_mut().zip(&self.specs) {
-                    *t = t.apply(Op::Bounded(s.max_shape()?), t.shape().to_vec());
-                }
-                (self.capture)(params, &bindings)
-            })?),
+            Entry::Vacant(e) => e.insert(TinyJit::capture_with(
+                inputs,
+                |mut params| {
+                    for (t, s) in params.iter_mut().zip(&self.specs) {
+                        *t = t.apply(Op::Bounded(s.max_shape()?), t.shape().to_vec());
+                    }
+                    (self.capture)(params, &bindings)
+                },
+                true,
+            )?),
         };
         schedule.run(inputs)
     }

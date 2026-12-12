@@ -181,9 +181,9 @@ impl Export {
         &self.specs
     }
     pub fn schedule(self) -> Result<Schedule> {
-        self.schedule_with_effects(Vec::new())
+        self.schedule_with_effects(Vec::new(), false)
     }
-    fn schedule_with_effects(self, effects: Vec<Tensor>) -> Result<Schedule> {
+    fn schedule_with_effects(self, effects: Vec<Tensor>, symbolic: bool) -> Result<Schedule> {
         let mut linear = Linear {
             specs: self.specs,
             steps: vec![],
@@ -196,12 +196,12 @@ impl Export {
             opt::optimize(&self.outputs)?
         } else {
             for write in effects {
-                linear.slot(&write, &mut slots)?;
+                linear.slot(&write, &mut slots, symbolic)?;
             }
             self.outputs
         };
         for out in outputs {
-            let slot = linear.slot(&out, &mut slots)?;
+            let slot = linear.slot(&out, &mut slots, symbolic)?;
             linear.outputs.push((slot, TensorSpec::from(&out)));
         }
         Ok(Schedule(linear))
@@ -209,14 +209,19 @@ impl Export {
 }
 
 impl Linear<Plan> {
-    fn slot(&mut self, t: &Tensor, slots: &mut HashMap<usize, usize>) -> Result<usize> {
+    fn slot(
+        &mut self,
+        t: &Tensor,
+        slots: &mut HashMap<usize, usize>,
+        symbolic: bool,
+    ) -> Result<usize> {
         if let Some(&i) = slots.get(&t.0.id) {
             return Ok(i);
         }
         let step = match &t.0.op {
             _ if t.is_realized() => Step::Fixed(t.buffer()?),
             _ if t.0.shards.is_some() => {
-                let i = self.slot(&t.0.shards.as_ref().unwrap().gather(), slots)?;
+                let i = self.slot(&t.0.shards.as_ref().unwrap().gather(), slots, symbolic)?;
                 slots.insert(t.0.id, i);
                 return Ok(i);
             }
@@ -232,15 +237,15 @@ impl Linear<Plan> {
             | Op::Detach
             | Op::ContiguousBackward
             | Op::Bitcast => {
-                return self.slot(&t.0.src[0], slots);
+                return self.slot(&t.0.src[0], slots, symbolic);
             }
-            Op::Copy => Step::Copy(self.slot(&t.0.src[0], slots)?, t.device()),
+            Op::Copy => Step::Copy(self.slot(&t.0.src[0], slots, symbolic)?, t.device()),
             _ => {
-                let plan = Plan::lower(t);
+                let plan = Plan::lower(t, symbolic);
                 let inputs = plan
                     .inputs()
                     .iter()
-                    .map(|arg| self.slot(arg, slots))
+                    .map(|arg| self.slot(arg, slots, symbolic))
                     .collect::<Result<_>>()?;
                 Step::Run(plan, inputs)
             }
@@ -410,6 +415,13 @@ impl<const N: usize, const M: usize> TinyJit<N, M> {
         examples: [&Tensor; N],
         f: impl FnOnce([Tensor; N]) -> Result<[Tensor; M]>,
     ) -> Result<Self> {
+        Self::capture_with(examples, f, false)
+    }
+    pub(crate) fn capture_with(
+        examples: [&Tensor; N],
+        f: impl FnOnce([Tensor; N]) -> Result<[Tensor; M]>,
+        symbolic: bool,
+    ) -> Result<Self> {
         let inputs = std::array::from_fn(|i| examples[i].as_param(i));
         #[cfg(feature = "cuda")]
         let (outputs, effects) = capture_stores(|| f(inputs))?;
@@ -419,8 +431,18 @@ impl<const N: usize, const M: usize> TinyJit<N, M> {
             specs: examples.into_iter().map(TensorSpec::from).collect(),
             outputs: outputs.into(),
         };
-        Ok(Self(graph.schedule_with_effects(effects)?.compile()?))
+        Ok(Self(
+            graph.schedule_with_effects(effects, symbolic)?.compile()?,
+        ))
     }
+    #[cfg(feature = "cuda")]
+    pub(crate) fn cuda_functions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.linear.steps.iter().flat_map(|step| match step {
+            Step::Run(p, _) => p.cuda_functions(),
+            _ => Vec::new(),
+        })
+    }
+
     pub fn run(&self, inputs: [&Tensor; N]) -> Result<[Tensor; M]> {
         Ok(Tensor::run(&self.0, &inputs)?.try_into().unwrap())
     }

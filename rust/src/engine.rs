@@ -92,12 +92,14 @@ impl Tensor {
 
 // A view maps a flat index in the output to an index in its source. Index
 // zero always denotes the kernel's iteration variable, including reduction axes.
+#[derive(PartialEq, Eq)]
 pub(crate) struct View {
     pub parent: usize,
     pub offset: usize,
     pub axes: Vec<Axis>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Axis {
     pub divisor: usize,
     pub extent: usize,
@@ -117,7 +119,7 @@ fn strides(shape: &[usize]) -> Vec<usize> {
 }
 
 impl View {
-    fn new(t: &Tensor, parent: usize) -> Self {
+    fn new(t: &Tensor, parent: usize, dynamic: bool) -> Self {
         let src = &t.0.src[0];
         let strides_in = strides(src.shape());
         let mut axes: Vec<Axis> = vec![];
@@ -132,7 +134,7 @@ impl View {
                     step,
                     dilation,
                 } => {
-                    if t.shape()[i] <= 1 {
+                    if !dynamic && t.shape()[i] <= 1 {
                         continue;
                     }
                     if i == *axis {
@@ -148,9 +150,13 @@ impl View {
                         continue;
                     };
                     if src.shape()[j] == 1 {
-                        continue;
+                        if !dynamic {
+                            continue;
+                        }
+                        0
+                    } else {
+                        strides_in[j]
                     }
-                    strides_in[j]
                 }
                 Op::Shrink(bounds) => {
                     offset += bounds[i].0 * strides_in[i];
@@ -167,11 +173,12 @@ impl View {
             };
             let extent = t.shape()[i];
             let reverse = matches!(&t.0.op, Op::Flip(axes) if axes.contains(&i));
-            if extent <= 1 {
+            if !dynamic && extent <= 1 {
                 continue;
             }
             // Adjacent dimensions contiguous on both sides are one index.
-            if let Some(last) = axes.last_mut()
+            if !dynamic
+                && let Some(last) = axes.last_mut()
                 && last.reverse == reverse
                 && last.valid.is_none()
                 && valid.is_none()
@@ -230,6 +237,7 @@ pub(crate) enum Instr {
 }
 
 pub(crate) struct Kernel {
+    pub dynamic: bool,
     pub views: Vec<View>,
     pub code: Vec<(DType, Instr)>,
     pub dtype: DType,
@@ -333,7 +341,7 @@ fn split_reduction(t: &Tensor) -> Option<Tensor> {
 }
 
 impl Plan {
-    pub fn lower(t: &Tensor) -> Self {
+    pub fn lower(t: &Tensor, symbolic: bool) -> Self {
         if t.device() == Device::Disk {
             return Self::Disk(t.clone());
         }
@@ -367,7 +375,7 @@ impl Plan {
         };
         #[cfg(feature = "cuda")]
         let t = split.as_ref().unwrap_or(t);
-        let (kernel, inputs) = Kernel::lower(t);
+        let (kernel, inputs) = Kernel::lower(t, symbolic);
         Self::Scalar(kernel, t.device(), inputs)
     }
 
@@ -416,91 +424,92 @@ impl Plan {
             Self::Custom(t) => ("custom", t.device()),
             Self::Disk(_) => ("disk_range", Device::Disk),
         };
-        let executable =
-            match self {
-                #[cfg(feature = "cuda")]
-                Self::CudaMemory(t) => {
-                    if matches!(t.0.op, Op::CudaStore) {
-                        Executable::CudaStore
-                    } else {
-                        let (start, len) = crate::storage::contiguous_range(&t)?;
-                        Executable::CudaRange(start, len)
-                    }
-                }
-                #[cfg(feature = "cuda")]
-                Self::Fusion(f) => Executable::Cuda(f.compile()?),
-                #[cfg(feature = "cuda")]
-                Self::Mma(mma) if device.is_cuda() => Executable::Cuda(
-                    mma.layout
-                        .compile(device.cuda_target()?, mma.inputs[0].dtype())?,
-                ),
-                Self::Mma(mma) => Executable::EmulateMma(mma.layout),
-                Self::Disk(t) => {
+        let executable = match self {
+            #[cfg(feature = "cuda")]
+            Self::CudaMemory(t) => {
+                if matches!(t.0.op, Op::CudaStore) {
+                    Executable::CudaStore
+                } else {
                     let (start, len) = crate::storage::contiguous_range(&t)?;
-                    Executable::DiskRange(start, len)
+                    Executable::CudaRange(start, len)
                 }
-                Self::Custom(t) => {
-                    let Op::Custom(kernel) = &t.0.op else {
-                        unreachable!()
-                    };
-                    match t.device() {
-                        Device::Null => Executable::Null,
-                        Device::Disk => unreachable!(),
-                        Device::Cpu | Device::Npy | Device::Python(_) => {
-                            Executable::Custom(kernel.clone(), t.nbytes())
-                        }
-                        #[cfg(feature = "webgpu")]
-                        Device::WebGpu => {
-                            let (src, threads) = kernel.webgpu(&t.0.src, &t)?;
-                            Executable::WebGpu(crate::webgpu::Program::custom(
-                                src,
-                                threads,
-                                t.nbytes(),
-                            )?)
-                        }
-                        #[cfg(feature = "opencl")]
-                        Device::Cl => {
-                            let (src, threads) = kernel.opencl(&t.0.src, &t)?;
-                            Executable::Cl(crate::opencl::Program::compile(
-                                src,
-                                threads,
-                                128,
-                                t.nbytes(),
-                            )?)
-                        }
-                        #[cfg(feature = "cuda")]
-                        Device::Cuda | Device::CudaOn(_) => {
-                            let (src, threads) = kernel.cuda(&t.0.src, &t)?;
-                            Executable::Cuda(crate::cuda::Program::custom(
-                                device.cuda_target()?,
-                                src,
-                                threads,
-                                t.nbytes(),
-                            )?)
-                        }
-                    }
-                }
-                Self::Scalar(kernel, device, _inputs) => match device {
+            }
+            #[cfg(feature = "cuda")]
+            Self::Fusion(f) => Executable::Cuda(f.compile()?),
+            #[cfg(feature = "cuda")]
+            Self::Mma(mma) if device.is_cuda() => Executable::Cuda(
+                mma.layout
+                    .compile(device.cuda_target()?, mma.inputs[0].dtype())?,
+            ),
+            Self::Mma(mma) => Executable::EmulateMma(mma.layout),
+            Self::Disk(t) => {
+                let (start, len) = crate::storage::contiguous_range(&t)?;
+                Executable::DiskRange(start, len)
+            }
+            Self::Custom(t) => {
+                let Op::Custom(kernel) = &t.0.op else {
+                    unreachable!()
+                };
+                match t.device() {
                     Device::Null => Executable::Null,
                     Device::Disk => unreachable!(),
-                    #[cfg(feature = "clang")]
-                    Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
-                        Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
+                    Device::Cpu | Device::Npy | Device::Python(_) => {
+                        Executable::Custom(kernel.clone(), t.nbytes())
                     }
-                    Device::Cpu | Device::Npy => Executable::Cpu(kernel),
-                    Device::Python(_) => Executable::Python(kernel),
                     #[cfg(feature = "webgpu")]
                     Device::WebGpu => {
-                        Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
+                        let (src, threads) = kernel.webgpu(&t.0.src, &t)?;
+                        Executable::WebGpu(crate::webgpu::Program::custom(
+                            src,
+                            threads,
+                            t.nbytes(),
+                        )?)
                     }
                     #[cfg(feature = "opencl")]
-                    Device::Cl => Executable::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
+                    Device::Cl => {
+                        let (src, threads) = kernel.opencl(&t.0.src, &t)?;
+                        Executable::Cl(crate::opencl::Program::compile(
+                            src,
+                            threads,
+                            128,
+                            t.nbytes(),
+                        )?)
+                    }
                     #[cfg(feature = "cuda")]
-                    Device::Cuda | Device::CudaOn(_) => Executable::Cuda(
-                        crate::cuda::Program::new(device.cuda_target()?, &kernel, &_inputs)?,
-                    ),
-                },
-            };
+                    Device::Cuda | Device::CudaOn(_) => {
+                        let (src, threads) = kernel.cuda(&t.0.src, &t)?;
+                        Executable::Cuda(crate::cuda::Program::custom(
+                            device.cuda_target()?,
+                            src,
+                            threads,
+                            t.nbytes(),
+                        )?)
+                    }
+                }
+            }
+            Self::Scalar(kernel, device, _inputs) => match device {
+                Device::Null => Executable::Null,
+                Device::Disk => unreachable!(),
+                #[cfg(feature = "clang")]
+                Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
+                    Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
+                }
+                Device::Cpu | Device::Npy => Executable::Cpu(kernel),
+                Device::Python(_) => Executable::Python(kernel),
+                #[cfg(feature = "webgpu")]
+                Device::WebGpu => {
+                    Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
+                }
+                #[cfg(feature = "opencl")]
+                Device::Cl => Executable::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
+                #[cfg(feature = "cuda")]
+                Device::Cuda | Device::CudaOn(_) => Executable::Cuda(if kernel.dynamic {
+                    crate::cuda::Program::dynamic(device.cuda_target()?, &kernel, &_inputs)?
+                } else {
+                    crate::cuda::Program::new(device.cuda_target()?, &kernel, &_inputs)?
+                }),
+            },
+        };
         Ok(Program {
             executable,
             label,
@@ -511,9 +520,17 @@ impl Plan {
 
 impl Program {
     pub fn lower(t: &Tensor) -> Result<(Self, Vec<Tensor>)> {
-        let plan = Plan::lower(t);
+        let plan = Plan::lower(t, false);
         let inputs = plan.inputs().to_vec();
         Ok((plan.compile()?, inputs))
+    }
+
+    #[cfg(feature = "cuda")]
+    pub fn cuda_functions(&self) -> Vec<usize> {
+        match &self.executable {
+            Executable::Cuda(p) => p.functions(),
+            _ => vec![],
+        }
     }
 
     pub fn storage(&self) -> Option<(Device, usize)> {
@@ -636,7 +653,7 @@ impl Executable {
 }
 
 impl Kernel {
-    fn lower(t: &Tensor) -> (Self, Vec<Tensor>) {
+    fn lower(t: &Tensor, dynamic: bool) -> (Self, Vec<Tensor>) {
         let (root, reduce, count) = match t.0.op {
             Op::Reduce(op, n) => {
                 let x = &t.0.src[0];
@@ -646,6 +663,7 @@ impl Kernel {
             _ => (t, None, 1),
         };
         let mut kernel = Self {
+            dynamic,
             views: vec![],
             code: vec![],
             size: t.numel(),
@@ -698,8 +716,9 @@ impl Kernel {
             | Op::Pad(_)
             | Op::Flip(_)
             | Op::Unfold { .. } => {
-                let mapping = View::new(t, index);
-                if mapping.offset == 0
+                let mapping = View::new(t, index, self.dynamic);
+                if !self.dynamic
+                    && mapping.offset == 0
                     && matches!(
                         &mapping.axes[..],
                         [Axis {
@@ -714,8 +733,16 @@ impl Kernel {
                 {
                     return self.emit(&src[0], index, ctx);
                 }
-                self.views.push(mapping);
-                let view = self.views.len();
+                // Only merge statically identical coordinates. Dynamic axes
+                // can coincide at a single binding and differ at another.
+                let view = if !self.dynamic
+                    && let Some(id) = self.views.iter().position(|v| *v == mapping)
+                {
+                    id + 1
+                } else {
+                    self.views.push(mapping);
+                    self.views.len()
+                };
                 // Compute an expression once before broadcasting it across
                 // a contraction. Keep the view itself fused into the consumer.
                 if matches!(t.0.op, Op::Expand) && t.numel() > src[0].numel() {

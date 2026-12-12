@@ -11,7 +11,7 @@ impl Tensor {
         while !t.is_realized() {
             match t.0.op {
                 Op::Buffer | Op::Param(_) | Op::CudaStore | Op::Copy => break,
-                Op::Reshape | Op::Bitcast | Op::Detach => {}
+                Op::Reshape | Op::Bounded(_) | Op::Bitcast | Op::Detach => {}
                 Op::Shrink(_) if crate::storage::contiguous_range(t).is_ok() => {}
                 _ => return false,
             }
@@ -29,6 +29,7 @@ impl Tensor {
         while matches!(
             base.0.op,
             Op::Reshape
+                | Op::Bounded(_)
                 | Op::Bitcast
                 | Op::Permute(_)
                 | Op::Flip(_)
@@ -61,7 +62,7 @@ impl Tensor {
                     }
                     value.permute(inverse)
                 }
-                Op::Reshape | Op::Detach => value.reshape(src.shape()),
+                Op::Reshape | Op::Bounded(_) | Op::Detach => value.reshape(src.shape()),
                 Op::Bitcast => value.bitcast(src.dtype()),
                 Op::Flip(p) => value.apply(Op::Flip(p.clone()), src.shape().to_vec()),
                 Op::Shrink(bounds) => {

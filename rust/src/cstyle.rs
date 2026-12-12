@@ -194,6 +194,31 @@ pub(crate) fn render(
     header: &str,
     host: bool,
 ) -> String {
+    render_inner(kernel, parallel, inputs, header, host, None)
+}
+
+/// The argument sequence depends on the instructions and view ranks only.
+/// Never deduplicate by concrete value, since equal dimensions can diverge
+/// at the next binding.
+#[cfg(feature = "cuda")]
+pub(crate) fn render_dynamic(
+    kernel: &Kernel,
+    parallel: bool,
+    inputs: &[Tensor],
+) -> (String, Vec<u64>) {
+    let mut args = vec![];
+    let src = render_inner(kernel, parallel, inputs, CUDA, false, Some(&mut args));
+    (src, args)
+}
+
+fn render_inner(
+    kernel: &Kernel,
+    parallel: bool,
+    inputs: &[Tensor],
+    header: &str,
+    host: bool,
+    mut params: Option<&mut Vec<u64>>,
+) -> String {
     let dt = kernel.dtype;
     let ty = value_type(dt);
     let mut src = header.to_owned();
@@ -222,6 +247,22 @@ pub(crate) fn render(
     if kernel.code.iter().any(|(dt, _)| dt.compact().is_some()) || dt.compact().is_some() {
         src.push_str(include_str!("compact.cuh"));
     }
+    let dynamic = params.is_some();
+    let mut signature = 0;
+    let mut parameter = |v: u64| {
+        let args = params.as_mut().unwrap();
+        let name = format!("p{}", args.len());
+        args.push(v);
+        name
+    };
+    let mut index_arg = |v: usize| {
+        if dynamic {
+            format!("((idx){})", parameter(v as u64))
+        } else {
+            format!("{v}{suffix}")
+        }
+    };
+    let size = index_arg(kernel.size);
     if host {
         assert!(!parallel);
         src.push_str("void run(unsigned char *dest, const unsigned char *const *inputs, u64 start, u64 end) {\n  typedef u64 idx;\n");
@@ -251,6 +292,7 @@ pub(crate) fn render(
         for (i, input) in inputs.iter().enumerate() {
             write!(src, ", GLOBAL const {} *in{i}", storage_type(input.dtype())).unwrap();
         }
+        signature = src.len();
         let index_type = if narrow { "unsigned" } else { "u64" };
         writeln!(
             src,
@@ -261,7 +303,7 @@ pub(crate) fn render(
             src.push_str("  const idx gid = BLOCK;\n");
         } else {
             src.push_str("  const idx gid = (idx)BLOCK * BLOCK_SIZE + tid;\n");
-            writeln!(src, "  if (gid >= {}{suffix}) return;", kernel.size).unwrap();
+            writeln!(src, "  if (gid >= {size}) return;").unwrap();
         }
     }
     let init = kernel.reduce.map_or(Scalar::Int(0), |op| op.identity(dt));
@@ -272,37 +314,38 @@ pub(crate) fn render(
         } else {
             ("0", "1")
         };
-        if kernel.count > 1 {
+        let count = if kernel.reduce.is_some() {
+            index_arg(kernel.count)
+        } else {
+            format!("1{suffix}")
+        };
+        if kernel.count > 1 || dynamic && kernel.reduce.is_some() {
             src.push_str("  #pragma unroll 1\n");
         }
-        writeln!(
-            src,
-            "  for (idx r = {start}; r < {}{suffix}; r += {step}) {{",
-            kernel.count
-        )
-        .unwrap();
-        writeln!(src, "    const idx i0 = r * {}{suffix} + gid;", kernel.size).unwrap();
+        writeln!(src, "  for (idx r = {start}; r < {count}; r += {step}) {{").unwrap();
+        writeln!(src, "    const idx i0 = r * {size} + gid;").unwrap();
         for (j, view) in kernel.views.iter().enumerate() {
             let id = j + 1;
-            let mut index = format!("{}{suffix}", view.offset);
+            let mut index = index_arg(view.offset);
             let mut checks = vec![];
             for axis in &view.axes {
-                let coord = format!(
-                    "(i{} / {}{suffix} % {}{suffix})",
-                    view.parent, axis.divisor, axis.extent
-                );
+                let divisor = index_arg(axis.divisor);
+                let extent = index_arg(axis.extent);
+                let coord = format!("(i{} / {divisor} % {extent})", view.parent);
                 let coord = if let Some((lo, hi)) = axis.valid {
-                    checks.push(format!("{coord} >= {lo}{suffix} && {coord} < {hi}{suffix}"));
-                    format!("({coord} - {lo}{suffix})")
+                    let lo = index_arg(lo);
+                    let hi = index_arg(hi);
+                    checks.push(format!("{coord} >= {lo} && {coord} < {hi}"));
+                    format!("({coord} - {lo})")
                 } else {
                     coord
                 };
                 let coord = if axis.reverse {
-                    format!("({}{suffix} - {coord})", axis.extent - 1)
+                    format!("({extent} - 1 - {coord})")
                 } else {
                     coord
                 };
-                write!(index, " + {coord} * {}{suffix}", axis.stride).unwrap();
+                write!(index, " + {coord} * {}", index_arg(axis.stride)).unwrap();
             }
             if !checks.is_empty() {
                 writeln!(src, "    const bool valid{id} = {};", checks.join(" && ")).unwrap();
@@ -316,7 +359,18 @@ pub(crate) fn render(
                 src,
                 "    const {} v{j} = {};",
                 value_type(dtype),
-                expression(op, dtype, &kernel.code)
+                match op {
+                    Instr::Const(c) if dynamic => match c {
+                        Scalar::Int(n) => format!("({}){}", value_type(dtype), parameter(n as u64)),
+                        Scalar::Float(x) if dtype == DType::F64 =>
+                            format!("__longlong_as_double({})", parameter(x.to_bits())),
+                        Scalar::Float(x) => format!(
+                            "__uint_as_float((unsigned){})",
+                            parameter((x as f32).to_bits() as u64)
+                        ),
+                    },
+                    _ => expression(op, dtype, &kernel.code),
+                }
             )
             .unwrap();
         }
@@ -359,6 +413,13 @@ pub(crate) fn render(
             src.push_str("  }\n");
         }
     }
+    if let Some(args) = params {
+        let mut decl = String::new();
+        for i in 0..args.len() {
+            write!(decl, ", u64 p{i}").unwrap();
+        }
+        src.insert_str(signature, &decl);
+    }
     src.push_str("}\n");
     src
 }
@@ -371,6 +432,7 @@ mod tests {
     #[test]
     fn prove_all_offsets_fit_before_narrowing() {
         let mut k = Kernel {
+            dynamic: false,
             size: 1024,
             count: 1024,
             dtype: DType::F32,

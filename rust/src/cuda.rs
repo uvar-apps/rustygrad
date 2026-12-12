@@ -27,6 +27,7 @@ use crate::{Result, Tensor};
 pub(crate) struct Program {
     target: Target,
     launch: Option<Launch>,
+    parameters: Box<[u64]>,
     pub(crate) size: usize,
 }
 
@@ -36,6 +37,7 @@ impl Program {
             return Ok(Self {
                 target,
                 launch: None,
+                parameters: Box::default(),
                 size,
             });
         }
@@ -49,6 +51,7 @@ impl Program {
         };
         Ok(Self {
             target,
+            parameters: Box::default(),
             launch: Some(Launch::Fixed(Candidate(
                 compile(target, Source::Cuda(src))?,
                 cfg,
@@ -62,17 +65,64 @@ impl Program {
             return Ok(Self {
                 target,
                 launch: None,
+                parameters: Box::default(),
                 size: 0,
             });
         }
         Ok(Self {
             target,
+            parameters: Box::default(),
             launch: Some(Launch::scalar(target, kernel, inputs)?),
             size: kernel
                 .size
                 .checked_mul(kernel.dtype.itemsize())
                 .ok_or("byte size overflow")?,
         })
+    }
+
+    pub fn dynamic(target: Target, kernel: &ScalarKernel, inputs: &[Tensor]) -> Result<Self> {
+        if kernel.size == 0 {
+            return Self::new(target, kernel, inputs);
+        }
+        let parallel = kernel.reduce.is_some() && option("NOOPT", 0) == 0 && kernel.size <= 4096;
+        let (src, parameters) = crate::cstyle::render_dynamic(kernel, parallel, inputs);
+        // The portable CUDA kernel parameter budget is 4 KiB. Large graphs
+        // still have a legal shape-specialized lowering.
+        if 1 + inputs.len() + parameters.len() > 512 {
+            return Self::new(target, kernel, inputs);
+        }
+        let n = u32::try_from(kernel.size)?;
+        let threads = if parallel {
+            128
+        } else {
+            crate::cstyle::THREADS
+        };
+        let cfg = LaunchConfig {
+            grid_dim: (if parallel { n } else { n.div_ceil(threads) }, 1, 1),
+            block_dim: (threads, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        Ok(Self {
+            target,
+            launch: Some(Launch::Fixed(Candidate(
+                compile(target, Source::Cuda(src))?,
+                cfg,
+            ))),
+            parameters: parameters.into_boxed_slice(),
+            size: kernel
+                .size
+                .checked_mul(kernel.dtype.itemsize())
+                .ok_or("byte size overflow")?,
+        })
+    }
+
+    pub fn functions(&self) -> Vec<usize> {
+        let id = |c: &Candidate| c.0.cu_function() as usize;
+        match &self.launch {
+            Some(Launch::Fixed(c)) => vec![id(c)],
+            Some(Launch::Search { choices, .. }) => choices.iter().map(id).collect(),
+            None => vec![],
+        }
     }
 
     pub fn run(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<CudaBuffer> {
@@ -113,6 +163,9 @@ impl Program {
                     return Err("cross-device CUDA kernel argument".into());
                 }
                 args.arg(&data.ptr);
+            }
+            for p in &self.parameters {
+                args.arg(p);
             }
             // SAFETY: generated code uses the checked shapes and buffer order.
             // Custom kernels uphold the equivalent CustomKernel contract.
