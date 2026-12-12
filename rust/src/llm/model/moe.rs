@@ -1,5 +1,5 @@
 //! Routing and feed-forward layers for GGUF transformers.
-use super::{Linear, Result, StateDict, Tensor, TransformerConfig, projection, take};
+use super::{Projection, Result, StateDict, Tensor, TransformerConfig, projection, take};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertGating {
@@ -24,9 +24,9 @@ pub struct ExpertConfig {
 }
 
 pub(super) struct Dense {
-    gate: Linear,
-    up: Linear,
-    down: Linear,
+    gate: Projection,
+    up: Projection,
+    down: Projection,
 }
 
 impl Dense {
@@ -45,6 +45,7 @@ impl Dense {
 
 struct Weights {
     weight: Tensor,
+    inverse: Option<Tensor>,
     bias: Option<Tensor>,
 }
 
@@ -56,11 +57,26 @@ impl Weights {
             .contains_key(&bias)
             .then(|| take(sd, bias, &[e, o]))
             .transpose()?;
-        Ok(Self { weight, bias })
+        let inverse = super::fp8::load_scale(sd, key, &weight)?;
+        Ok(Self {
+            weight,
+            bias,
+            inverse,
+        })
     }
 
     fn forward(&self, ids: &Tensor, x: &Tensor) -> Tensor {
-        let out = super::expert_dot::project(x, ids, &self.weight);
+        let out = if let Some(inverse) = &self.inverse {
+            super::fp8_matmul(
+                &x.unsqueeze(-2),
+                &self.weight.lookup(ids),
+                &inverse.lookup(ids),
+                super::fp8::BLOCK,
+            )
+            .squeeze(Some(-2))
+        } else {
+            super::expert_dot::project(x, ids, &self.weight)
+        };
         match &self.bias {
             None => out,
             Some(b) => out + b.lookup(ids),
@@ -70,7 +86,7 @@ impl Weights {
 
 pub(super) struct Routed {
     config: ExpertConfig,
-    router: Linear,
+    router: Projection,
     bias: Option<Tensor>,
     gate: Weights,
     up: Option<Weights>,
@@ -244,5 +260,32 @@ impl Routed {
             out = out + y;
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DType;
+
+    #[test]
+    fn selected_expert_scales() -> Result<()> {
+        let mut sd = StateDict::from([
+            (
+                "experts.weight".into(),
+                Tensor::ones([2, 2, 4]).cast(DType::Fp8E4M3),
+            ),
+            (
+                "experts.weight_scale_inv".into(),
+                Tensor::from_slice(&[2f32, 4.], [2, 1, 1]),
+            ),
+        ]);
+        let w = Weights::load(&mut sd, "experts", 2, 4, 2)?;
+        assert!(sd.is_empty());
+        let ids = Tensor::from_slice(&[1i32, 0], [1, 1, 2]);
+        let out = w.forward(&ids, &Tensor::ones([1, 1, 1, 4]));
+        assert_eq!(out.shape(), [1, 1, 2, 2]);
+        assert_eq!(out.to_vec()?, [16., 16., 8., 8.]);
+        Ok(())
     }
 }

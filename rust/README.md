@@ -117,7 +117,7 @@ Cloning a Rust handle shares its graph. Use `clone_to(device)` for an independen
 
 [DType](src/dtype.rs) covers all 17 concrete scalar storage formats. Use `Tensor::from_slice` and `to_vec_as::<T>()` for typed data, `to_vec()` for float32 conversion and `to_bytes()` to preserve storage bits. Shape errors generally panic. Execution and file errors return `Result`.
 
-[SimpleTokenizer](src/llm/tokenizer.rs) reads GGUF metadata or a local Hugging Face tokenizer directory. Use `encode` and `decode` for whole strings. For generated tokens, call `stream_decoder()` once, `push(id)` for each token, then `finish()` to flush an incomplete UTF-8 sequence. [hf_load](src/llm/hf.rs) maps a local Hugging Face checkpoint into a named state dictionary. Use `WeightSource::One` for a tensor or `WeightSource::Stack` for a list of expert tensors.
+[SimpleTokenizer](src/llm/tokenizer.rs) reads GGUF metadata or a local Hugging Face tokenizer directory. Use `encode` and `decode` for whole strings. For generated tokens, call `stream_decoder()` once, `push(id)` for each token, then `finish()` to flush an incomplete UTF-8 sequence. [hf_load](src/llm/hf.rs) maps a local Hugging Face checkpoint into a named state dictionary. Use `WeightSource::One` for a tensor or `WeightSource::Stack` for a list of expert tensors. `Transformer::from_state_dict` pairs E4M3 projection weights with their `weight_scale_inv` tensors in 128 by 128 blocks. The standalone [fp8_matmul](src/llm/model/fp8.rs) accepts other block sizes.
 
 ## Run an ONNX model
 

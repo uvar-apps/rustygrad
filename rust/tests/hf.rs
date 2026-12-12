@@ -108,3 +108,70 @@ fn monolithic_and_errors() -> Result<()> {
     assert!(hf_load(dir, &cpu, &names, &split).is_err());
     Ok(())
 }
+
+#[test]
+#[ignore = "compares block-scaled E4M3 products with tinygrad.llm.model"]
+fn python_fp8_matmul() -> Result<()> {
+    use rustygrad::{TinyJit, llm::model::fp8_matmul};
+    let output = std::process::Command::new("python")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .env("DEV", "CPU")
+        .env("DEBUG", "0")
+        .args([
+            "-c",
+            r#"
+from tinygrad import Tensor,dtypes
+from tinygrad.llm.model import fp8_matmul
+for dt in (dtypes.fp8e4m3,dtypes.fp8e4m3fnuz):
+  x=(Tensor.arange(30).float().reshape(2,3,5)-13)/7
+  w=((Tensor.arange(35).float().reshape(7,5)-13)/8).cast(dt)
+  s=(Tensor.arange(6).reshape(3,2).float()+1)/10
+  print(*fp8_matmul(x,w,s,(3,4)).flatten().tolist())
+"#,
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let raw = String::from_utf8(output.stdout)?;
+    let cases: Vec<_> = raw.lines().collect();
+    assert_eq!(cases.len(), 2);
+    for (dtype, expected) in [DType::Fp8E4M3, DType::Fp8E4M3Fnuz].into_iter().zip(cases) {
+        let expected = expected
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<std::result::Result<Vec<f32>, _>>()?;
+        for device in [
+            Device::Cpu,
+            Device::Python(rustygrad::PythonTarget::Generic),
+            #[cfg(feature = "cuda")]
+            Device::Cuda,
+            #[cfg(feature = "opencl")]
+            Device::Cl,
+            #[cfg(feature = "webgpu")]
+            Device::WebGpu,
+        ] {
+            let x = ((Tensor::arange(30).float().reshape([2, 3, 5]) - 13.) / 7.).to(device);
+            let w = ((Tensor::arange(35).float().reshape([7, 5]) - 13.) / 8.)
+                .cast(dtype)
+                .to(device);
+            let s = ((Tensor::arange(6).float().reshape([3, 2]) + 1.) / 10.).to(device);
+            let jit = TinyJit::capture([&x, &w, &s], |[x, w, s]| {
+                Ok([fp8_matmul(&x, &w, &s, [3, 4])])
+            })?;
+            let [y] = jit.run([&x, &w, &s])?;
+            assert_eq!(y.shape(), [2, 3, 7]);
+            for (a, b) in y.to_vec()?.iter().zip(&expected) {
+                assert!(
+                    (a - b).abs() < 1e-5 * (1. + b.abs()),
+                    "{device:?} {dtype:?} {a} vs {b}"
+                );
+            }
+            let [y] = jit.run([&x.zeros_like(), &w, &s])?;
+            assert_eq!(y.to_vec()?, [0.; 42]);
+        }
+    }
+    Ok(())
+}

@@ -2,15 +2,15 @@
 //! tinygrad/llm/model.py. Each call commits its new KV prefix only after all
 //! layers and the final projection have executed successfully.
 mod expert_dot;
+mod fp8;
 mod moe;
 use super::gguf::{Metadata, gguf_load};
 use crate::{
     Attention, Device, Generator, Result, Tensor,
-    nn::{
-        Linear,
-        state::{Source, StateDict},
-    },
+    nn::state::{Source, StateDict},
 };
+use fp8::Projection;
+pub use fp8::fp8_matmul;
 use moe::FeedForward;
 pub use moe::{ExpertConfig, ExpertGating};
 use serde_json::Value;
@@ -211,10 +211,10 @@ impl TransformerConfig {
 
 struct Block {
     attn_norm: Tensor,
-    q: Linear,
-    k: Linear,
-    v: Linear,
-    out: Linear,
+    q: Projection,
+    k: Projection,
+    v: Projection,
+    out: Projection,
     q_norm: Option<Tensor>,
     k_norm: Option<Tensor>,
     ffn_norm: Tensor,
@@ -229,7 +229,7 @@ pub struct Transformer {
     config: TransformerConfig,
     embedding: Tensor,
     output_norm: Tensor,
-    output: Linear,
+    output: Projection,
     blocks: Vec<Block>,
     freqs: Tensor,
     cache: Vec<Kv>,
@@ -251,15 +251,25 @@ fn take(weights: &mut StateDict, key: String, shape: &[usize]) -> Result<Tensor>
     }
     w.materialize()
 }
-fn projection(weights: &mut StateDict, key: &str, input: usize, output: usize) -> Result<Linear> {
+fn projection(
+    weights: &mut StateDict,
+    key: &str,
+    input: usize,
+    output: usize,
+) -> Result<Projection> {
     let weight = take(weights, format!("{key}.weight"), &[output, input])?;
-    let key = format!("{key}.bias");
-    let bias = if weights.contains_key(&key) {
-        Some(take(weights, key, &[output])?)
+    let bias_key = format!("{key}.bias");
+    let bias = if weights.contains_key(&bias_key) {
+        Some(take(weights, bias_key, &[output])?)
     } else {
         None
     };
-    Ok(Linear { weight, bias })
+    let inverse = fp8::load_scale(weights, key, &weight)?;
+    Ok(Projection {
+        weight,
+        bias,
+        inverse,
+    })
 }
 
 impl Transformer {
@@ -313,8 +323,9 @@ impl Transformer {
         let output = if weights.contains_key("output.weight") {
             projection(&mut weights, "output", d, c.vocab_size)?
         } else {
-            Linear {
+            Projection {
                 weight: embedding.clone(),
+                inverse: None,
                 bias: None,
             }
         };
@@ -475,7 +486,7 @@ impl Transformer {
         let norm = |t: &Tensor, w: &Tensor| t.rmsnorm(&[-1], c.norm_eps) * w;
         for (i, block) in self.blocks.iter().enumerate() {
             let z = norm(&x, &block.attn_norm).materialize()?;
-            let heads = |proj: &Linear, count: usize| {
+            let heads = |proj: &Projection, count: usize| {
                 proj.forward(&z)
                     .reshape([batch, time, count, c.head_dim])
                     .transpose(1, 2)
