@@ -33,7 +33,7 @@ impl Launch {
         let parallel = optimize && kernel.count >= 128 && n <= 4096;
         let width = if optimize { option("BEAM", 0) } else { 0 };
         let candidate = |parallel: bool, threads: u32| -> Result<Candidate> {
-            let generated = if target.renderer == Renderer::Ptx {
+            let generated = if target.renderer == Renderer::Ptx && kernel.epilogue.is_none() {
                 ptx::render(kernel, parallel, inputs.len(), threads)
             } else {
                 None

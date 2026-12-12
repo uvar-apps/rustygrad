@@ -90,8 +90,32 @@ fn cuda_polymorphic_launches() -> Result<()> {
         assert_eq!(p.to_vec()?, z.pad(&[(0, 0), (1, 512 - width)]).to_vec()?);
         assert_eq!(m.to_vec()?, z.mean_axes(&[1], false).to_vec()?);
         assert_eq!(s.to_vec()?, z.sum_axis(1, false).to_vec()?);
-        assert_eq!(jit.cuda_function_count(), 4, "width {width}");
+        assert_eq!(jit.cuda_function_count(), 3, "width {width}");
     }
     assert_eq!(jit.specializations(), 7);
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires CUDA"]
+fn cuda_reduction_epilogues() -> Result<()> {
+    for width in [0, 7, 257] {
+        let x = Tensor::arange(6 * width)
+            .float()
+            .reshape([2, 3, width])
+            .to(Device::Cuda)
+            .materialize()?;
+        let bias = Tensor::from([1., 2., 3.]).to(Device::Cuda).materialize()?;
+        let s = x.sum_axis(-1, false);
+        let y = (&bias + &s).sqrt();
+        let (plan, inputs) = Tensor::linear_with_externs(&[&y])?;
+        let optimized = std::env::var("NOOPT").as_deref() != Ok("1");
+        assert_eq!(plan.kernel_count(), if optimized { 1 } else { 2 });
+        let result = Tensor::run(&plan.compile()?, &inputs.iter().collect::<Vec<_>>())?;
+        assert_eq!(Tensor::schedule_linear(&[&s, &y])?.kernel_count(), 2);
+        assert_eq!(Tensor::schedule_linear(&[&s.t().sqrt()])?.kernel_count(), 2);
+        assert_eq!(result[0].to_vec()?, y.to_vec()?);
+    }
     Ok(())
 }

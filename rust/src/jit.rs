@@ -1,4 +1,6 @@
 //! Graph export, scheduling, device compilation, linking and repeated execution.
+#[cfg(feature = "cuda")]
+mod fuse;
 mod memory;
 mod opt;
 use crate::{
@@ -204,6 +206,8 @@ impl Export {
             let slot = linear.slot(&out, &mut slots, symbolic)?;
             linear.outputs.push((slot, TensorSpec::from(&out)));
         }
+        #[cfg(feature = "cuda")]
+        fuse::reductions(&mut linear);
         Ok(Schedule(linear))
     }
 }

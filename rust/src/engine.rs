@@ -238,6 +238,8 @@ pub(crate) enum Instr {
 
 pub(crate) struct Kernel {
     pub dynamic: bool,
+    #[cfg(feature = "cuda")]
+    pub epilogue: Option<Box<crate::cstyle::Epilogue>>,
     pub views: Vec<View>,
     pub code: Vec<(DType, Instr)>,
     pub dtype: DType,
@@ -664,6 +666,8 @@ impl Kernel {
         };
         let mut kernel = Self {
             dynamic,
+            #[cfg(feature = "cuda")]
+            epilogue: None,
             views: vec![],
             code: vec![],
             size: t.numel(),
