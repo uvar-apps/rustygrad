@@ -10,6 +10,7 @@ Run commands from the repository root. The default CPU backend interprets tensor
 | `opencl` | OpenCL C compilation and execution on the first GPU | OpenCL loader and GPU driver with fp64 support for compact float conversion |
 | `webgpu` | WGSL compute shaders on the high-performance Vulkan adapter | A hardware Vulkan driver. The complete WebGPU tests require native wgpu extensions for 64-bit integers and doubles. |
 | `clang` | Parallel native CPU kernels when `RUSTYGRAD_CPU=clang` | Clang on PATH and a host that supports shared libraries |
+| `serve` | Local chat service, template rendering, tool call parsing and streaming | A trusted local checkpoint |
 | `hevc` | Annex B video decoding to NV12 with FFmpeg | FFmpeg development libraries, pkg-config and libclang. CUDA decoding also needs CUVID support in FFmpeg and the NVIDIA driver |
 
 ## Start with XOR
@@ -60,6 +61,16 @@ DEV=CUDA cargo run --release --features cuda --example llm -- target/llm/stories
 ```
 
 `Transformer::forward` takes a batch of token IDs and a shared start position. It returns logits for the next token. `generate` accepts a single prompt, reuses its common prefix with the last generation and streams token IDs to a callback. `reset` releases the cache.
+
+## Serve a chat model
+
+The [server example](examples/serve.rs) binds to loopback. Pass a GGUF path followed by the optional port and context length. The defaults are 8000 and 4096.
+
+```sh
+DEV=CUDA cargo run --release --features cuda,serve --example serve -- target/llm/Qwen3-0.6B-Q8_0.gguf 8000 4096
+```
+
+Open [the browser UI](http://127.0.0.1:8000/) or use `GET /v1/models` and `POST /v1/chat/completions`. The latter accepts text messages, generation limits, temperature, tools, and streamed or single responses. Calls are returned to the client as data. No tools run on the server. The HTTP worker queues requests and the model processes one prompt at a time. Keep the example local. It has no authentication or TLS. Only load trusted models and templates.
 
 ## API and implementation
 

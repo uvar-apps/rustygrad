@@ -7,6 +7,7 @@ description = "Native Rust port of tinygrad's lazy tensor and autograd core"
 publish = false
 
 [features]
+serve = ["dep:axum", "dep:chrono", "dep:minijinja", "dep:minijinja-contrib", "dep:tokio", "dep:tokio-stream"]
 cuda = ["dep:cudarc"]
 opencl = ["dep:opencl3"]
 hevc = ["dep:ffmpeg-next"]
@@ -14,6 +15,12 @@ clang = ["dep:libloading"]
 webgpu = ["dep:wgpu", "dep:pollster"]
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+minijinja = { version = "2", features = ["json", "loop_controls", "fuel"], optional = true }
+minijinja-contrib = { version = "2", features = ["pycompat"], optional = true }
+tokio = { version = "1", features = ["rt", "net", "sync"], optional = true }
+tokio-stream = { version = "0.1", optional = true }
 cudarc = { version = "0.19.10", optional = true, default-features = false, features = [
     "std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"
 ] }
@@ -35,3 +42,7 @@ tempfile = "3.27.0"
 ureq = "3.6.0"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[[example]]
+name = "serve"
+required-features = ["serve"]

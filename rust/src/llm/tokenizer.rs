@@ -19,7 +19,7 @@ enum Segmentation {
 
 pub struct SimpleTokenizer {
     normal: HashMap<Vec<u8>, u32>,
-    special: HashMap<String, u32>,
+    pub(super) special: HashMap<String, u32>,
     tokens: HashMap<u32, Vec<u8>>,
     sentences: Option<Regex>,
     segmentation: Segmentation,
