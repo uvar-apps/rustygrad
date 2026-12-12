@@ -45,6 +45,18 @@ def python_times(name, inputs, samples, repeats):
     times.append((time.perf_counter_ns()-start)/1e3/repeats)
   return times, result.numpy()
 
+def rust_times(binary, name, tmp, args, reference):
+  out = Path(tmp)/"result.npy"
+  out.unlink(missing_ok=True)
+  times = json.loads(subprocess.check_output([binary, name, tmp, str(args.samples), str(args.repeats)], text=True))
+  result = np.load(out)
+  # Different tiling and reduction order change low bits of floating point results.
+  if result.shape != reference.shape or result.dtype != reference.dtype or result.dtype != np.float32:
+    raise ValueError(f"{name} expected {reference.shape} {reference.dtype}, got {result.shape} {result.dtype}")
+  atol = {'sum': 2e-3, 'rows': 3e-5, 'softmax': 1e-8, 'affine': 2e-7, 'classifier': 1e-6, 'weight_grad': 1e-7}.get(name, 1e-4)
+  np.testing.assert_allclose(result, reference, rtol=1e-5, atol=atol, equal_nan=False)
+  return times, float(np.max(np.abs(result-reference)))
+
 def compare(case, args):
   name, *shapes = cases[case]
   rng = np.random.default_rng(42)
@@ -57,26 +69,32 @@ def compare(case, args):
       np.save(Path(tmp)/f"{i}.npy", x.astype(np.float32))
       inputs.append(Tensor(x, device="CUDA").realize())
     py, reference = python_times(name, inputs, args.samples, args.repeats)
-    rs = json.loads(subprocess.check_output([args.binary, name, tmp, str(args.samples), str(args.repeats)], text=True))
-    result = np.load(Path(tmp)/"result.npy")
-    # Different tiling and reduction order change low bits of floating point results.
-    assert result.shape == reference.shape and result.dtype == reference.dtype == np.float32
-    atol = {'sum': 2e-3, 'rows': 3e-5, 'softmax': 1e-8, 'affine': 2e-7, 'classifier': 1e-6, 'weight_grad': 1e-7}.get(name, 1e-4)
-    np.testing.assert_allclose(result, reference, rtol=1e-5, atol=atol, equal_nan=False)
+    baseline = ""
+    if args.baseline:
+      before, _ = rust_times(args.baseline, name, tmp, args, reference)
+      baseline = f" {statistics.median(before):10.2f}"
+    rs, error = rust_times(args.binary, name, tmp, args, reference)
     p, r = statistics.median(py), statistics.median(rs)
-    print(f"{case:<12} {p:10.2f} {r:10.2f} {p/r:8.2f}x {np.max(np.abs(result-reference)):12.3g}", flush=True)
+    print(f"{case:<12} {p:10.2f}{baseline} {r:10.2f} {p/r:8.2f}x {error:12.3g}", flush=True)
+    return p/r
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--samples', type=int, default=21)
   parser.add_argument('--repeats', type=int, default=10)
-  parser.add_argument('--binary', type=Path)
+  parser.add_argument('--binary', type=Path, help='existing Rust bench_compare executable, otherwise build it')
+  parser.add_argument('--baseline', type=Path, help='also validate and time an older bench_compare executable')
+  parser.add_argument('--check-speed', action='store_true', help='exit with an error if any median exceeds Python')
   parser.add_argument('cases', nargs='*', help=', '.join(cases))
   args = parser.parse_args()
   if args.samples < 1 or args.repeats < 1: parser.error("samples and repeats must be positive")
+  for case in args.cases:
+    if case not in cases: parser.error(f"unknown case {case!r}")
   if args.binary is None:
     subprocess.run(['cargo','build','--release','--features','cuda','--example','bench_compare'], check=True)
     args.binary = Path(os.getenv('CARGO_TARGET_DIR', 'target'))/'release/examples/bench_compare'
   print(f"Median CUDA replay in us ({args.samples} samples of {args.repeats})")
-  print(f"{'case':<12} {'Python':>10} {'Rust':>10} {'Py/Rust':>9} {'max abs err':>12}")
-  for case in args.cases or cases: compare(case, args)
+  baseline = f" {'Baseline':>10}" if args.baseline else ""
+  print(f"{'case':<12} {'Python':>10}{baseline} {'Rust':>10} {'Py/Rust':>9} {'max abs err':>12}")
+  slower = [case for case in args.cases or cases if compare(case, args) < 1]
+  if slower and args.check_speed: raise SystemExit(f"Slower than Python on {', '.join(slower)}")

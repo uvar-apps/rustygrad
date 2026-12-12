@@ -1,5 +1,7 @@
 # Rust port validation
 
+See the [CUDA performance comparison](PERFORMANCE.md) for the later compiler changes, numerical checks and warm replay measurements against Python.
+
 These observations are for the Rust implementation at `d2f50d5a1` against the Python checkout at `ed46a0d7e`, tested on 12 December 2026. They cover selected workloads. See [compatibility](COMPATIBILITY.md) for the missing features and [build instructions](README.md) for dependencies and dataset setup.
 
 ## Test host

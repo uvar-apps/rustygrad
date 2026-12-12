@@ -29,7 +29,18 @@ RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 
 Set `DEBUG=4` to print CUDA C or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
 
-On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and emits [16 by 8 by 8 Tensor Core operations](src/cuda/mma.cu) with float32 accumulation. The row count must be divisible by 16 and the column and contraction lengths by 8. Use `x.matmul_dtype(&w, DType::F32)` to keep the result in float32. The default returns the promoted input type. Set `TC=0` before compilation to use scalar kernels. The two paths can round products differently.
+On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and emits [16 by 8 by 8 Tensor Core operations](src/cuda/mma.cu) with float32 accumulation. The row count must be divisible by 16 and the column and contraction lengths by 8. Use `x.matmul_dtype(&w, DType::F32)` to keep the result in float32. The default returns the promoted input type. Set `TC=0` before compilation to disable half-precision Tensor Core selection. The two paths can round products differently.
+
+## Compare performance with Python tinygrad
+
+Run the [paired benchmark](bench.py) at the repository root with NumPy installed and the GPU otherwise idle. It builds a release executable, checks the full output of each workload against this Python checkout and compares warm TinyJit replay times. Use `--check-speed` to fail the command if any Rust median exceeds Python. See [performance results and methodology](PERFORMANCE.md) for shapes, precision, baseline and limitations.
+
+```sh
+DEV=CUDA python -m rust.bench --check-speed
+DEV=CUDA python -m rust.bench --repeats 1 half1024 classifier weight_grad
+```
+
+The [JIT optimizer](src/jit/opt.rs) shares pure subexpressions and simplifies chains of views before scheduling. CUDA can tile [half](src/cuda/tiled_mma.cu) and [float](src/cuda/tiled_float.cu) matrix products, split large reductions, and select [specialized convolution and softmax kernels](src/cuda/fusion.rs). These paths use native Rust graph lowering and NVRTC. Python is only needed for the reference side of the comparison.
 
 ## Profile a compiled graph
 
