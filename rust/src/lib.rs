@@ -39,6 +39,8 @@ mod rng;
 mod storage;
 mod symbolic;
 pub use symbolic::{Bindings, Bound, Dim, InputSpec, SymbolicJit, Variable};
+#[cfg(feature = "cuda")]
+pub use symbolic::{DynamicJit, SymbolicTensor};
 mod tensor;
 mod training;
 #[cfg(feature = "webgpu")]

@@ -93,19 +93,19 @@ impl Tensor {
 // A view maps a flat index in the output to an index in its source. Index
 // zero always denotes the kernel's iteration variable, including reduction axes.
 #[derive(PartialEq, Eq)]
-pub(crate) struct View {
+pub(crate) struct View<D = usize> {
     pub parent: usize,
-    pub offset: usize,
-    pub axes: Vec<Axis>,
+    pub offset: D,
+    pub axes: Vec<Axis<D>>,
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) struct Axis {
-    pub divisor: usize,
-    pub extent: usize,
-    pub stride: usize,
+#[derive(PartialEq, Eq, Clone)]
+pub(crate) struct Axis<D = usize> {
+    pub divisor: D,
+    pub extent: D,
+    pub stride: D,
     pub reverse: bool,
-    pub valid: Option<(usize, usize)>,
+    pub valid: Option<(D, D)>,
 }
 
 fn strides(shape: &[usize]) -> Vec<usize> {
@@ -236,16 +236,16 @@ pub(crate) enum Instr {
     Mask(usize, usize),
 }
 
-pub(crate) struct Kernel {
+pub(crate) struct Kernel<D = usize> {
     pub dynamic: bool,
     #[cfg(feature = "cuda")]
-    pub epilogue: Option<Box<crate::cstyle::Epilogue>>,
-    pub views: Vec<View>,
+    pub epilogue: Option<Box<crate::cstyle::Epilogue<D>>>,
+    pub views: Vec<View<D>>,
     pub code: Vec<(DType, Instr)>,
     pub dtype: DType,
-    pub size: usize,
+    pub size: D,
     pub reduce: Option<Reduce>,
-    pub count: usize,
+    pub count: D,
 }
 
 #[derive(Default)]

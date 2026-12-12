@@ -112,6 +112,7 @@ impl<T: Into<Dim>> Add<T> for Dim {
     fn add(self, b: T) -> Self {
         match (self, b.into()) {
             (Self::Fixed(0), b) | (b, Self::Fixed(0)) => b,
+            (Self::Fixed(a), Self::Fixed(b)) if a.checked_add(b).is_some() => Self::Fixed(a + b),
             (a, b) => Self::Add(Box::new(a), Box::new(b)),
         }
     }
@@ -121,6 +122,7 @@ impl<T: Into<Dim>> Mul<T> for Dim {
     fn mul(self, b: T) -> Self {
         match (self, b.into()) {
             (Self::Fixed(1), b) | (b, Self::Fixed(1)) => b,
+            (Self::Fixed(a), Self::Fixed(b)) if a.checked_mul(b).is_some() => Self::Fixed(a * b),
             (a, b) => Self::Mul(Box::new(a), Box::new(b)),
         }
     }
@@ -138,7 +140,11 @@ impl Div<usize> for Dim {
 impl<T: Into<Dim>> Sub<T> for Dim {
     type Output = Self;
     fn sub(self, b: T) -> Self {
-        Self::Sub(Box::new(self), Box::new(b.into()))
+        match (self, b.into()) {
+            (a, Self::Fixed(0)) => a,
+            (Self::Fixed(a), Self::Fixed(b)) if a >= b => Self::Fixed(a - b),
+            (a, b) => Self::Sub(Box::new(a), Box::new(b)),
+        }
     }
 }
 impl Rem<usize> for Dim {
@@ -155,7 +161,11 @@ impl Dim {
         Self::Min(Box::new(self), Box::new(rhs.into()))
     }
     pub fn max(self, rhs: impl Into<Dim>) -> Self {
-        Self::Max(Box::new(self), Box::new(rhs.into()))
+        match (self, rhs.into()) {
+            (Self::Fixed(a), Self::Fixed(b)) => Self::Fixed(a.max(b)),
+            (a, Self::Fixed(n)) if a.minimum().is_ok_and(|m| m >= n) => a,
+            (a, b) => Self::Max(Box::new(a), Box::new(b)),
+        }
     }
 
     fn interval(&self, bindings: Option<&Bindings>) -> Result<(usize, usize)> {
@@ -407,26 +417,7 @@ where
     /// Bind values that do not appear directly in an input shape, including
     /// slice offsets and scalars. They participate in the trace cache key.
     pub fn run_with(&mut self, inputs: [&Tensor; N], explicit: &Bindings) -> Result<[Tensor; M]> {
-        let mut bindings = explicit.clone();
-        for (t, s) in inputs.iter().zip(&self.specs) {
-            s.bind(t, &mut bindings)?;
-        }
-        loop {
-            let before = bindings.0.len();
-            for (t, s) in inputs.iter().zip(&self.specs) {
-                for (d, &n) in s.shape.iter().zip(t.shape()) {
-                    d.infer(n, &mut bindings)?;
-                }
-            }
-            if bindings.0.len() == before {
-                break;
-            }
-        }
-        for (&t, s) in inputs.iter().zip(&self.specs) {
-            if s.resolve(&bindings)?.shape != t.shape() {
-                return Err("input shape constraint failed".into());
-            }
-        }
+        let bindings = bind_inputs(&self.specs, inputs, explicit)?;
         let key = bindings.clone();
         let schedule = match self.cache.entry(key) {
             Entry::Occupied(e) => e.into_mut(),
@@ -444,3 +435,36 @@ where
         schedule.run(inputs)
     }
 }
+
+fn bind_inputs<const N: usize>(
+    specs: &[InputSpec; N],
+    inputs: [&Tensor; N],
+    explicit: &Bindings,
+) -> Result<Bindings> {
+    let mut bindings = explicit.clone();
+    for (t, s) in inputs.iter().zip(specs) {
+        s.bind(t, &mut bindings)?;
+    }
+    loop {
+        let before = bindings.0.len();
+        for (t, s) in inputs.iter().zip(specs) {
+            for (d, &n) in s.shape.iter().zip(t.shape()) {
+                d.infer(n, &mut bindings)?;
+            }
+        }
+        if bindings.0.len() == before {
+            break;
+        }
+    }
+    for (&t, s) in inputs.iter().zip(specs) {
+        if s.resolve(&bindings)?.shape != t.shape() {
+            return Err("input shape constraint failed".into());
+        }
+    }
+    Ok(bindings)
+}
+
+#[cfg(feature = "cuda")]
+mod graph;
+#[cfg(feature = "cuda")]
+pub use graph::{DynamicJit, SymbolicTensor};

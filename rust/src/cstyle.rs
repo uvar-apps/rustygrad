@@ -194,7 +194,14 @@ pub(crate) fn render(
     header: &str,
     host: bool,
 ) -> String {
-    render_inner(kernel, parallel, inputs, header, host, None)
+    render_inner(
+        kernel,
+        parallel,
+        &inputs.iter().map(Tensor::dtype).collect::<Vec<_>>(),
+        header,
+        host,
+        None,
+    )
 }
 
 /// The argument sequence depends on the instructions and view ranks only.
@@ -207,53 +214,152 @@ pub(crate) fn render_dynamic(
     inputs: &[Tensor],
 ) -> (String, Vec<u64>) {
     let mut args = vec![];
-    let src = render_inner(kernel, parallel, inputs, CUDA, false, Some(&mut args));
+    let src = render_inner(
+        kernel,
+        parallel,
+        &inputs.iter().map(Tensor::dtype).collect::<Vec<_>>(),
+        CUDA,
+        false,
+        Some(&mut args),
+    );
     (src, args)
 }
 
 /// A pointwise consumer of a single-use reduction. Its accumulator input
 /// stays in a register. Other inputs follow the reduction arguments.
-pub(crate) struct Epilogue {
-    pub kernel: Kernel,
+pub(crate) struct Epilogue<D = usize> {
+    pub kernel: Kernel<D>,
     pub acc: usize,
     pub base: usize,
 }
 
-struct Arguments<'a> {
-    params: Option<&'a mut Vec<u64>>,
+// Static kernels use literal coordinates. Shape-specialized Rust traces
+// supply concrete arguments. A single-capture graph binds expressions.
+trait Index: Clone {
+    type Arg: PartialEq;
+    const SYMBOLIC: bool;
+    fn known(&self) -> Option<usize>;
+    fn arg(&self) -> Self::Arg;
+    fn bits(v: u64) -> Self::Arg;
+    fn narrow(k: &Kernel<Self>) -> bool;
+}
+impl Index for usize {
+    type Arg = u64;
+    const SYMBOLIC: bool = false;
+    fn known(&self) -> Option<usize> {
+        Some(*self)
+    }
+    fn arg(&self) -> u64 {
+        *self as u64
+    }
+    fn bits(v: u64) -> u64 {
+        v
+    }
+    fn narrow(k: &Kernel<Self>) -> bool {
+        narrow_indices(k)
+    }
+}
+
+#[cfg(feature = "cuda")]
+impl Index for crate::Dim {
+    type Arg = crate::Dim;
+    const SYMBOLIC: bool = true;
+    fn known(&self) -> Option<usize> {
+        if let Self::Fixed(n) = self {
+            Some(*n)
+        } else {
+            None
+        }
+    }
+    fn arg(&self) -> Self {
+        self.clone()
+    }
+    fn bits(_: u64) -> Self {
+        unreachable!("literal constants stay in the program")
+    }
+    fn narrow(k: &Kernel<Self>) -> bool {
+        let limit = u32::MAX as usize;
+        let upper = |d: &Self| d.maximum().unwrap_or(usize::MAX);
+        upper(&k.size).saturating_mul(upper(&k.count).max(1)) <= limit - THREADS as usize
+            && k.views.iter().all(|view| {
+                let mut end = upper(&view.offset);
+                for a in &view.axes {
+                    if upper(&a.divisor) > limit
+                        || upper(&a.extent) > limit
+                        || upper(&a.stride) > limit
+                        || a.valid
+                            .as_ref()
+                            .is_some_and(|(l, h)| upper(l) > limit || upper(h) > limit)
+                    {
+                        return false;
+                    }
+                    end = end.saturating_add(
+                        upper(&a.extent)
+                            .saturating_sub(1)
+                            .saturating_mul(upper(&a.stride)),
+                    );
+                }
+                end <= limit
+            })
+    }
+}
+
+#[cfg(feature = "cuda")]
+pub(crate) fn render_symbolic(
+    k: &Kernel<crate::Dim>,
+    parallel: bool,
+    inputs: &[DType],
+) -> (String, Vec<crate::Dim>) {
+    let mut dims = Vec::new();
+    let src = render_inner(k, parallel, inputs, CUDA, false, Some(&mut dims));
+    (src, dims)
+}
+struct Arguments<'a, D: Index> {
+    params: Option<&'a mut Vec<D::Arg>>,
     suffix: &'static str,
 }
-impl Arguments<'_> {
-    fn parameter(&mut self, v: u64) -> String {
+impl<D: Index> Arguments<'_, D> {
+    fn parameter(&mut self, v: D::Arg) -> String {
         let args = self.params.as_mut().unwrap();
+        if D::SYMBOLIC
+            && let Some(i) = args.iter().position(|a| *a == v)
+        {
+            return format!("p{i}");
+        }
         let name = format!("p{}", args.len());
         args.push(v);
         name
     }
-    fn index(&mut self, v: usize) -> String {
-        if self.params.is_some() {
-            format!("((idx){})", self.parameter(v as u64))
+    fn index(&mut self, v: &D) -> String {
+        if (self.params.is_none() || D::SYMBOLIC)
+            && let Some(n) = v.known()
+        {
+            format!("{n}{}", self.suffix)
         } else {
-            format!("{v}{}", self.suffix)
+            format!("((idx){})", self.parameter(v.arg()))
         }
     }
 }
 
-fn emit_body(
+fn emit_body<D: Index>(
     src: &mut String,
-    kernel: &Kernel,
-    args: &mut Arguments<'_>,
-    tail: Option<&Epilogue>,
+    kernel: &Kernel<D>,
+    args: &mut Arguments<'_, D>,
+    tail: Option<&Epilogue<D>>,
 ) -> String {
+    let mut masked = vec![false];
     for (j, view) in kernel.views.iter().enumerate() {
         let id = j + 1;
-        let mut index = args.index(view.offset);
+        let mut index = args.index(&view.offset);
         let mut checks = vec![];
+        if D::SYMBOLIC && masked[view.parent] {
+            checks.push(format!("valid{}", view.parent));
+        }
         for axis in &view.axes {
-            let divisor = args.index(axis.divisor);
-            let extent = args.index(axis.extent);
+            let divisor = args.index(&axis.divisor);
+            let extent = args.index(&axis.extent);
             let coord = format!("(i{} / {divisor} % {extent})", view.parent);
-            let coord = if let Some((lo, hi)) = axis.valid {
+            let coord = if let Some((lo, hi)) = &axis.valid {
                 let lo = args.index(lo);
                 let hi = args.index(hi);
                 checks.push(format!("{coord} >= {lo} && {coord} < {hi}"));
@@ -266,8 +372,9 @@ fn emit_body(
             } else {
                 coord
             };
-            write!(index, " + {coord} * {}", args.index(axis.stride)).unwrap();
+            write!(index, " + {coord} * {}", args.index(&axis.stride)).unwrap();
         }
+        masked.push(!checks.is_empty());
         if !checks.is_empty() {
             writeln!(src, "    const bool valid{id} = {};", checks.join(" && ")).unwrap();
             // A padded coordinate must never issue an out-of-bounds load.
@@ -282,19 +389,28 @@ fn emit_body(
             value_type(dtype),
             match op {
                 Instr::Load(i, _) if tail.is_some_and(|tail| tail.acc == i) => "acc".into(),
-                Instr::Load(i, index) if tail.is_some() => {
-                    let tail = tail.unwrap();
-                    let i = tail.base + i - usize::from(i > tail.acc);
-                    expression(Instr::Load(i, index), dtype, &kernel.code)
+                Instr::Load(i, index) => {
+                    let slot = tail.map_or(i, |t| t.base + i - usize::from(i > t.acc));
+                    let load = expression(Instr::Load(slot, index), dtype, &kernel.code);
+                    if D::SYMBOLIC && masked[index] {
+                        format!("valid{index} ? {load} : 0")
+                    } else {
+                        load
+                    }
                 }
-                Instr::Const(c) if args.params.is_some() => match c {
-                    Scalar::Int(n) =>
-                        format!("({}){}", value_type(dtype), args.parameter(n as u64)),
-                    Scalar::Float(x) if dtype == DType::F64 =>
-                        format!("__longlong_as_double({})", args.parameter(x.to_bits())),
+                Instr::Const(c) if args.params.is_some() && !D::SYMBOLIC => match c {
+                    Scalar::Int(n) => format!(
+                        "({}){}",
+                        value_type(dtype),
+                        args.parameter(D::bits(n as u64))
+                    ),
+                    Scalar::Float(x) if dtype == DType::F64 => format!(
+                        "__longlong_as_double({})",
+                        args.parameter(D::bits(x.to_bits()))
+                    ),
                     Scalar::Float(x) => format!(
                         "__uint_as_float((unsigned){})",
-                        args.parameter((x as f32).to_bits() as u64)
+                        args.parameter(D::bits((x as f32).to_bits() as u64))
                     ),
                 },
                 _ => expression(op, dtype, &kernel.code),
@@ -305,13 +421,13 @@ fn emit_body(
     format!("v{}", kernel.code.len() - 1)
 }
 
-fn render_inner(
-    kernel: &Kernel,
+fn render_inner<D: Index>(
+    kernel: &Kernel<D>,
     parallel: bool,
-    inputs: &[Tensor],
+    inputs: &[DType],
     header: &str,
     host: bool,
-    params: Option<&mut Vec<u64>>,
+    params: Option<&mut Vec<D::Arg>>,
 ) -> String {
     let dt = kernel.dtype;
     let ty = value_type(dt);
@@ -332,8 +448,8 @@ fn render_inner(
     #[cfg(feature = "cuda")]
     let tail = kernel.epilogue.as_deref();
     #[cfg(not(feature = "cuda"))]
-    let tail: Option<&Epilogue> = None;
-    let narrow = !host && narrow_indices(kernel) && tail.is_none_or(|t| narrow_indices(&t.kernel));
+    let tail: Option<&Epilogue<D>> = None;
+    let narrow = !host && D::narrow(kernel) && tail.is_none_or(|t| D::narrow(&t.kernel));
     let suffix = if narrow { "U" } else { "ULL" };
     let instructions = kernel
         .code
@@ -351,7 +467,7 @@ fn render_inner(
     let dynamic = params.is_some();
     let mut signature = 0;
     let mut args = Arguments { params, suffix };
-    let size = args.index(kernel.size);
+    let size = args.index(&kernel.size);
     if host {
         assert!(!parallel);
         src.push_str("void run(unsigned char *dest, const unsigned char *const *inputs, u64 start, u64 end) {\n  typedef u64 idx;\n");
@@ -366,7 +482,7 @@ fn render_inner(
             writeln!(
                 src,
                 "  typedef {} input{i}_t __attribute__((aligned(1),may_alias));",
-                storage_type(input.dtype())
+                storage_type(*input)
             )
             .unwrap();
             writeln!(
@@ -379,7 +495,7 @@ fn render_inner(
     } else {
         write!(src, "KERNEL void run(GLOBAL {} *out", storage_type(dt)).unwrap();
         for (i, input) in inputs.iter().enumerate() {
-            write!(src, ", GLOBAL const {} *in{i}", storage_type(input.dtype())).unwrap();
+            write!(src, ", GLOBAL const {} *in{i}", storage_type(*input)).unwrap();
         }
         signature = src.len();
         let index_type = if narrow { "unsigned" } else { "u64" };
@@ -397,18 +513,18 @@ fn render_inner(
     }
     let init = kernel.reduce.map_or(Scalar::Int(0), |op| op.identity(dt));
     writeln!(src, "  {ty} acc = {};", literal(init, dt)).unwrap();
-    if kernel.count != 0 {
+    if kernel.count.known() != Some(0) {
         let (start, step) = if parallel {
             ("tid", "BLOCK_SIZE")
         } else {
             ("0", "1")
         };
         let count = if kernel.reduce.is_some() {
-            args.index(kernel.count)
+            args.index(&kernel.count)
         } else {
             format!("1{suffix}")
         };
-        if kernel.count > 1 || dynamic && kernel.reduce.is_some() {
+        if kernel.count.known().is_none_or(|v| v > 1) || dynamic && kernel.reduce.is_some() {
             src.push_str("  #pragma unroll 1\n");
         }
         writeln!(src, "  for (idx r = {start}; r < {count}; r += {step}) {{").unwrap();
