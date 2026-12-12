@@ -1,6 +1,6 @@
 # rustygrad
 
-This is a native Rust port of the float32 training and inference path in this tinygrad checkout. Run the commands below from the repository root. The CPU backend has no runtime dependencies. The optional CUDA backend uses `cudarc` for driver and NVRTC bindings, with Rust generating the kernels. Python is only needed to run the live comparisons.
+This is a native Rust port of training and inference components in this tinygrad checkout. Run the commands below from the repository root. The CPU backend has no runtime dependencies. The optional CUDA backend uses `cudarc` for driver and NVRTC bindings, with Rust generating the kernels. Python is only needed to run the live comparisons.
 
 ## Start with XOR
 
@@ -60,7 +60,7 @@ fn main() -> Result<()> {
 
 Cloning a tensor shares its graph. `realize()` caches storage while preserving differentiation. `materialize()` starts a fresh leaf sharing that storage. `backward()` returns a separate gradient map for each scalar loss. Use `backward_with()` for an explicit seed. Optimizers replace the parameters you pass by mutable reference. Drop the gradient map after each step.
 
-This port currently supports concrete shapes, float32 storage, float masks, CPU and one CUDA device. Shape errors panic and execution errors return `Result`. The full dtype system, general indexing, symbolic shapes, other devices, multi-GPU execution, kernel search, and the broader Python model and operator libraries remain to be ported.
+This port supports concrete shapes, boolean masks, CPU and one CUDA device. [DType](src/dtype.rs) covers all 17 concrete scalar storage formats, including both 16-bit and all four 8-bit floats. Use `Tensor::from_slice` and `to_vec_as::<T>()` for typed data, `to_vec()` for float32 conversion and `to_bytes()` to preserve the stored bits. Shape errors panic and execution errors return `Result`. Weak scalar types, general indexing, symbolic shapes, other devices, multi-GPU execution, kernel search, and the broader Python model and operator libraries remain to be ported.
 
 ## Verify
 
@@ -71,4 +71,4 @@ cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
 ```
 
-The second command includes two opt-in tests that invoke `python` from PATH and compare Rust results with [the Python reference](tests/reference.py) on the corresponding device. They check seeded random values exactly and compare shapes, forward values, gradients and Adam updates with float32 tolerances. For the CPU comparison alone, use `cargo test --test parity -- --ignored --test-threads=12`.
+The second command includes opt-in tests that invoke `python` from PATH and compare Rust results with [the Python reference](tests/reference.py) on the corresponding device. They check seeded random values exactly and compare shapes, forward values, gradients and Adam updates with float32 tolerances. For the CPU comparison alone, use `cargo test --test parity -- --ignored --test-threads=12`.

@@ -15,6 +15,10 @@ impl Gradients {
     }
 
     fn add(&mut self, t: &Tensor, value: Tensor) {
+        if !t.is_floating_point() {
+            return;
+        }
+        let value = value.cast(t.dtype());
         debug_assert_eq!(t.shape(), value.shape());
         debug_assert_eq!(t.device(), value.device());
         self.0
@@ -35,6 +39,10 @@ impl Tensor {
 
     /// Compute the vector-Jacobian product with an explicit output gradient.
     pub fn backward_with(&self, seed: &Tensor) -> Gradients {
+        assert!(
+            self.is_floating_point() && seed.is_floating_point(),
+            "gradient requires floating point tensors"
+        );
         assert_eq!(self.shape(), seed.shape(), "gradient shape mismatch");
         assert_eq!(self.device(), seed.device(), "gradient device mismatch");
         let mut order = Vec::new();
@@ -45,10 +53,12 @@ impl Tensor {
                 order.push(t);
             } else if seen.insert(t.0.id) {
                 stack.push((t, true));
-                if !matches!(
-                    t.0.op,
-                    Op::Detach | Op::Binary(Binary::Less | Binary::Equal)
-                ) {
+                if t.is_floating_point()
+                    && !matches!(
+                        t.0.op,
+                        Op::Detach | Op::Binary(Binary::Less | Binary::Equal)
+                    )
+                {
                     stack.extend(t.0.src.iter().map(|s| (s, false)));
                 }
             }
@@ -66,6 +76,10 @@ impl Tensor {
     /// Compute derivatives with respect to the specified tensors. Unconnected
     /// inputs receive zeros, as in tinygrad's Tensor.gradient.
     pub fn gradient<const N: usize>(&self, targets: [&Tensor; N]) -> [Tensor; N] {
+        assert!(
+            targets.iter().all(|t| t.is_floating_point()),
+            "gradient targets must be floating point"
+        );
         let grads = self.backward();
         targets.map(|t| {
             grads
@@ -80,7 +94,8 @@ impl Tensor {
             return;
         };
         let dx = match &self.0.op {
-            Op::Buffer | Op::Const(_) | Op::Detach => return,
+            Op::Buffer | Op::Const(_) | Op::Detach | Op::Bitcast => return,
+            Op::Cast => g.cast(x.dtype()),
             Op::Copy => g.to(x.device()),
             Op::Reshape => g.reshape(x.shape()),
             Op::Permute(order) => {
@@ -95,7 +110,10 @@ impl Tensor {
                 let axes: Vec<_> = (0..self.ndim())
                     .filter(|&i| i < leading || x.shape()[i - leading] != self.shape()[i])
                     .collect();
-                g.reduce(Reduce::Sum, &axes, false).reshape(x.shape())
+                g.cast(g.dtype().sum_acc_dtype())
+                    .reduce(Reduce::Sum, &axes, false)
+                    .reshape(x.shape())
+                    .cast(x.dtype())
             }
             Op::Pad(pad) => g.shrink(
                 &pad.iter()
@@ -112,6 +130,7 @@ impl Tensor {
             ),
             Op::Unary(op) => match op {
                 Unary::Neg => -g,
+                Unary::Trunc => g.zeros_like(),
                 Unary::Recip => -g * self * self,
                 Unary::Exp2 => self * g * std::f32::consts::LN_2,
                 Unary::Log2 => g / (x * std::f32::consts::LN_2),
@@ -127,13 +146,31 @@ impl Tensor {
                         let tie = x.equal(y).where_cond(&(g * 0.5), &x.scalar(0.));
                         (y.less(x).where_cond(g, &tie), x.less(y).where_cond(g, &tie))
                     }
-                    Binary::Less | Binary::Equal => return,
+                    Binary::Pow => {
+                        let zero = x.scalar(0.);
+                        let dx = y.equal(&zero).where_cond(&zero, &(y * x.pow(&(y - 1.))));
+                        let dy = x.equal(&zero).where_cond(
+                            &y.less(&zero)
+                                .where_cond(&x.scalar(f32::NEG_INFINITY), &zero),
+                            &(self * x.log()),
+                        );
+                        (g * dx, g * dy)
+                    }
+                    Binary::Less
+                    | Binary::Equal
+                    | Binary::And
+                    | Binary::Or
+                    | Binary::Xor
+                    | Binary::Shl
+                    | Binary::Shr
+                    | Binary::TruncDiv
+                    | Binary::TruncMod => return,
                 };
                 grads.add(y, dy);
                 dx
             }
             Op::Where => {
-                let zero = x.scalar(0.);
+                let zero = g.scalar(0.);
                 grads.add(&rest[0], x.where_cond(g, &zero));
                 grads.add(&rest[1], x.where_cond(&zero, g));
                 return;
@@ -143,7 +180,7 @@ impl Tensor {
                 match op {
                     Reduce::Sum => g.expand(x.shape()),
                     Reduce::Max => {
-                        let mask = x.equal(self);
+                        let mask = x.equal(self).cast(x.dtype().sum_acc_dtype());
                         &mask / mask.reduce(Reduce::Sum, &axes, false) * g
                     }
                     Reduce::Prod => {
@@ -151,7 +188,10 @@ impl Tensor {
                         let one = x.scalar(1.);
                         let is_zero = x.equal(&zero);
                         let safe = is_zero.where_cond(&one, x);
-                        let single = is_zero.reduce(Reduce::Sum, &axes, false).equal(&one);
+                        let single = is_zero
+                            .int()
+                            .reduce(Reduce::Sum, &axes, false)
+                            .equal(&one.int());
                         let others =
                             single.where_cond(&safe.reduce(Reduce::Prod, &axes, false), &zero);
                         g * is_zero.where_cond(&others, &(self / safe))

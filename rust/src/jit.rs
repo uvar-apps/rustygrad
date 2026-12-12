@@ -2,12 +2,12 @@
 use std::{collections::HashMap, rc::Rc};
 
 use crate::{
-    Device, Result, Tensor,
+    DType, Device, Result, Tensor,
     engine::{Buffer, Program},
     tensor::Op,
 };
 
-type Spec = (Vec<usize>, Device);
+type Spec = (Vec<usize>, Device, DType);
 
 enum Step {
     Fixed(Rc<Buffer>),
@@ -29,7 +29,7 @@ impl Capture {
         let step = match &t.0.op {
             _ if t.is_realized() => Step::Fixed(t.buffer()?),
             Op::Buffer => return Err("unbound JIT input".into()),
-            Op::Reshape | Op::Detach => return self.slot(&t.0.src[0]),
+            Op::Reshape | Op::Detach | Op::Bitcast => return self.slot(&t.0.src[0]),
             Op::Copy => Step::Copy(self.slot(&t.0.src[0])?, t.device()),
             _ => {
                 let (program, args) = Program::lower(t)?;
@@ -83,10 +83,13 @@ impl<const N: usize, const M: usize> TinyJit<N, M> {
         let result = f(inputs)?;
         let mut outputs = Vec::with_capacity(M);
         for t in result {
-            outputs.push((capture.slot(&t)?, (t.shape().to_vec(), t.device())));
+            outputs.push((
+                capture.slot(&t)?,
+                (t.shape().to_vec(), t.device(), t.dtype()),
+            ));
         }
         Ok(Self {
-            specs: examples.map(|t| (t.shape().to_vec(), t.device())),
+            specs: examples.map(|t| (t.shape().to_vec(), t.device(), t.dtype())),
             steps: capture.steps,
             outputs: outputs.try_into().unwrap(),
         })
@@ -94,9 +97,11 @@ impl<const N: usize, const M: usize> TinyJit<N, M> {
 
     pub fn run(&self, inputs: [&Tensor; N]) -> Result<[Tensor; M]> {
         let mut slots = Vec::with_capacity(N + self.steps.len());
-        for (t, (shape, device)) in inputs.into_iter().zip(&self.specs) {
-            if t.shape() != shape || t.device() != *device {
-                return Err(format!("JIT expected {shape:?} on {device:?}, got {t:?}").into());
+        for (t, (shape, device, dtype)) in inputs.into_iter().zip(&self.specs) {
+            if t.shape() != shape || t.device() != *device || t.dtype() != *dtype {
+                return Err(
+                    format!("JIT expected {dtype:?} {shape:?} on {device:?}, got {t:?}").into(),
+                );
             }
             slots.push(t.buffer()?);
         }
@@ -113,8 +118,11 @@ impl<const N: usize, const M: usize> TinyJit<N, M> {
             };
             slots.push(buffer);
         }
-        Ok(self.outputs.each_ref().map(|(slot, (shape, device))| {
-            Tensor::from_buffer(slots[*slot].clone(), shape.clone(), *device)
-        }))
+        Ok(self
+            .outputs
+            .each_ref()
+            .map(|(slot, (shape, device, dtype))| {
+                Tensor::from_buffer(slots[*slot].clone(), shape.clone(), *device, *dtype)
+            }))
     }
 }

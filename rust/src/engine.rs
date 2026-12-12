@@ -4,16 +4,16 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::tensor::{Binary, Op, Reduce, Unary, numel};
-use crate::{Device, Result, Tensor};
+use crate::{DType, Device, Result, Tensor, dtype::Scalar};
 
 pub(crate) enum Buffer {
-    Cpu(Vec<f32>),
+    Cpu(Vec<u8>),
     #[cfg(feature = "cuda")]
-    Cuda(cudarc::driver::CudaSlice<f32>),
+    Cuda(cudarc::driver::CudaSlice<u8>),
 }
 
 impl Buffer {
-    pub fn read(&self) -> Result<Vec<f32>> {
+    pub fn read(&self) -> Result<Vec<u8>> {
         match self {
             Self::Cpu(data) => Ok(data.clone()),
             #[cfg(feature = "cuda")]
@@ -41,7 +41,7 @@ impl Tensor {
             return Ok(buffer.clone());
         }
         let buffer = match self.0.op {
-            Op::Reshape | Op::Detach => self.0.src[0].buffer()?,
+            Op::Reshape | Op::Detach | Op::Bitcast => self.0.src[0].buffer()?,
             Op::Copy => Rc::new(self.0.src[0].buffer()?.copy_to(self.device())?),
             Op::Buffer => return Err("cannot read a JIT input during capture".into()),
             _ => {
@@ -163,7 +163,8 @@ impl View {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Instr {
     Load(usize, usize),
-    Const(f32),
+    Const(Scalar),
+    Cast(usize),
     Unary(Unary, usize),
     Binary(Binary, usize, usize),
     Where(usize, usize, usize),
@@ -172,7 +173,8 @@ pub(crate) enum Instr {
 
 pub(crate) struct Kernel {
     pub views: Vec<View>,
-    pub code: Vec<Instr>,
+    pub code: Vec<(DType, Instr)>,
+    pub dtype: DType,
     pub size: usize,
     pub reduce: Option<Reduce>,
     pub count: usize,
@@ -211,7 +213,7 @@ impl Program {
         let program = match t.device() {
             Device::Cpu => Self::Cpu(kernel),
             #[cfg(feature = "cuda")]
-            Device::Cuda => Self::Cuda(crate::cuda::Program::new(&kernel, inputs.len())?),
+            Device::Cuda => Self::Cuda(crate::cuda::Program::new(&kernel, &inputs)?),
         };
         Ok((program, inputs))
     }
@@ -238,6 +240,7 @@ impl Kernel {
             views: vec![],
             code: vec![],
             size: t.numel(),
+            dtype: t.dtype(),
             reduce,
             count,
         };
@@ -257,11 +260,12 @@ impl Kernel {
         let src = &t.0.src;
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
-            Op::Buffer | Op::Reduce(..) | Op::Copy => ctx.load(t, index),
+            Op::Buffer | Op::Reduce(..) | Op::Copy | Op::Bitcast => ctx.load(t, index),
             _ if t.is_realized() || ctx.staged.contains(&t.0.id) => ctx.load(t, index),
             Op::Const(c) => Instr::Const(*c),
+            Op::Cast => Instr::Cast(self.emit(&src[0], index, ctx)),
             Op::Reshape | Op::Detach => return self.emit(&src[0], index, ctx),
-            Op::Pad(_) if src[0].numel() == 0 => Instr::Const(0.),
+            Op::Pad(_) if src[0].numel() == 0 => Instr::Const(t.dtype().cast(Scalar::Int(0))),
             Op::Expand | Op::Permute(_) | Op::Shrink(_) | Op::Pad(_) => {
                 let mapping = View::new(t, index);
                 if mapping.offset == 0
@@ -311,46 +315,38 @@ impl Kernel {
             ),
         };
         let val = self.code.len();
-        self.code.push(instr);
+        self.code.push((t.dtype(), instr));
         ctx.seen.insert(key, val);
         val
     }
 
-    fn run_cpu(&self, inputs: &[Rc<Buffer>]) -> Vec<f32> {
-        let mut out = vec![self.reduce.map_or(0., Reduce::identity); self.size];
+    fn run_cpu(&self, inputs: &[Rc<Buffer>]) -> Vec<u8> {
+        let size = self.dtype.itemsize();
+        let mut out = vec![0; self.size.checked_mul(size).expect("byte size overflow")];
         let mut indices = vec![(0, true); self.views.len() + 1];
-        let mut v = vec![0.; self.code.len()];
-        for (gid, result) in out.iter_mut().enumerate() {
+        let mut v = vec![Scalar::Int(0); self.code.len()];
+        for (gid, result) in out.chunks_exact_mut(size).enumerate() {
+            let mut acc = self
+                .reduce
+                .map_or(Scalar::Int(0), |op| op.identity(self.dtype));
             for r in 0..self.count {
                 indices[0].0 = r * self.size + gid;
                 for (j, view) in self.views.iter().enumerate() {
                     indices[j + 1] = view.index(indices[view.parent].0);
                 }
-                for (j, &instr) in self.code.iter().enumerate() {
+                for (j, &(dt, instr)) in self.code.iter().enumerate() {
                     v[j] = match instr {
                         Instr::Load(arg, idx) => match &*inputs[arg] {
-                            Buffer::Cpu(data) => data[indices[idx].0],
+                            Buffer::Cpu(data) => dt.decode(&data[indices[idx].0 * dt.itemsize()..]),
                             #[cfg(feature = "cuda")]
                             Buffer::Cuda(_) => unreachable!(),
                         },
                         Instr::Const(c) => c,
-                        Instr::Unary(op, a) => match op {
-                            Unary::Neg => -v[a],
-                            Unary::Recip => v[a].recip(),
-                            Unary::Exp2 => v[a].exp2(),
-                            Unary::Log2 => v[a].log2(),
-                            Unary::Sin => v[a].sin(),
-                            Unary::Sqrt => v[a].sqrt(),
-                        },
-                        Instr::Binary(op, a, b) => match op {
-                            Binary::Add => v[a] + v[b],
-                            Binary::Mul => v[a] * v[b],
-                            Binary::Max => v[a].max(v[b]),
-                            Binary::Less => (v[a] < v[b]) as u8 as f32,
-                            Binary::Equal => (v[a] == v[b]) as u8 as f32,
-                        },
+                        Instr::Cast(a) => dt.cast(v[a]),
+                        Instr::Unary(op, a) => dt.cast(eval_unary(op, v[a])),
+                        Instr::Binary(op, a, b) => dt.cast(eval_binary(op, v[a], v[b])),
                         Instr::Where(c, a, b) => {
-                            if v[c] != 0. {
+                            if v[c].truth() {
                                 v[a]
                             } else {
                                 v[b]
@@ -360,20 +356,87 @@ impl Kernel {
                             if indices[idx].1 {
                                 v[a]
                             } else {
-                                0.
+                                dt.cast(Scalar::Int(0))
                             }
                         }
                     };
                 }
                 let x = *v.last().unwrap();
-                *result = match self.reduce {
+                acc = match self.reduce {
                     None => x,
-                    Some(Reduce::Sum) => *result + x,
-                    Some(Reduce::Max) => result.max(x),
-                    Some(Reduce::Prod) => *result * x,
+                    Some(op) => self.dtype.cast(eval_binary(op.binary(), acc, x)),
                 };
             }
+            self.dtype.encode(acc, result);
         }
         out
+    }
+}
+
+impl Reduce {
+    pub(crate) fn binary(self) -> Binary {
+        match self {
+            Self::Sum => Binary::Add,
+            Self::Max => Binary::Max,
+            Self::Prod => Binary::Mul,
+        }
+    }
+}
+
+fn eval_unary(op: Unary, a: Scalar) -> Scalar {
+    if let Scalar::Int(i) = a {
+        return Scalar::Int(match op {
+            Unary::Neg => -i,
+            Unary::Trunc => i,
+            _ => unreachable!(),
+        });
+    }
+    let x = a.float();
+    Scalar::Float(match op {
+        Unary::Neg => -x,
+        Unary::Recip => x.recip(),
+        Unary::Exp2 => x.exp2(),
+        Unary::Log2 => x.log2(),
+        Unary::Sin => x.sin(),
+        Unary::Sqrt => x.sqrt(),
+        Unary::Trunc => x.trunc(),
+    })
+}
+
+fn eval_binary(op: Binary, a: Scalar, b: Scalar) -> Scalar {
+    use Binary::*;
+    use Scalar::*;
+    match (a, b) {
+        (Int(x), Int(y)) => Int(match op {
+            Add => x + y,
+            Mul => x.wrapping_mul(y),
+            Max => x.max(y),
+            Less => i128::from(x < y),
+            Equal => i128::from(x == y),
+            And => x & y,
+            Or => x | y,
+            Xor => x ^ y,
+            Shl => {
+                if (0..64).contains(&y) {
+                    x << y
+                } else {
+                    0
+                }
+            }
+            Shr => x >> y.clamp(0, 64),
+            TruncDiv => x.checked_div(y).unwrap_or(0),
+            TruncMod => x.checked_rem(y).unwrap_or(x),
+            Pow => x.wrapping_pow(y as u32),
+        }),
+        (Float(x), Float(y)) => Float(match op {
+            Add => x + y,
+            Mul => x * y,
+            Max => x.max(y),
+            Less => u8::from(x < y) as f64,
+            Equal => u8::from(x == y) as f64,
+            Pow => x.powf(y),
+            _ => unreachable!(),
+        }),
+        _ => unreachable!("unpromoted operands"),
     }
 }

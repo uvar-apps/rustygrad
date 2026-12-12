@@ -3,7 +3,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{Device, Result, engine::Buffer};
+use crate::{DType, Device, Element, Result, dtype::Scalar, engine::Buffer};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Unary {
@@ -13,6 +13,7 @@ pub(crate) enum Unary {
     Log2,
     Sin,
     Sqrt,
+    Trunc,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +23,14 @@ pub(crate) enum Binary {
     Max,
     Less,
     Equal,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    TruncDiv,
+    TruncMod,
+    Pow,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -32,11 +41,11 @@ pub(crate) enum Reduce {
 }
 
 impl Reduce {
-    pub fn identity(self) -> f32 {
+    pub fn identity(self, dtype: DType) -> Scalar {
         match self {
-            Self::Sum => 0.,
-            Self::Max => f32::NEG_INFINITY,
-            Self::Prod => 1.,
+            Self::Sum => dtype.cast(Scalar::Int(0)),
+            Self::Max => dtype.min_value(),
+            Self::Prod => dtype.cast(Scalar::Int(1)),
         }
     }
 }
@@ -44,7 +53,9 @@ impl Reduce {
 #[derive(Debug)]
 pub(crate) enum Op {
     Buffer,
-    Const(f32),
+    Const(Scalar),
+    Cast,
+    Bitcast,
     Copy,
     Detach,
     Reshape,
@@ -65,6 +76,7 @@ pub(crate) struct UOp {
     pub src: Vec<Tensor>,
     pub shape: Vec<usize>,
     pub device: Device,
+    pub dtype: DType,
     pub buffer: OnceCell<Rc<Buffer>>,
 }
 
@@ -78,6 +90,7 @@ impl std::fmt::Debug for Tensor {
             .field("op", &self.0.op)
             .field("shape", &self.shape())
             .field("device", &self.device())
+            .field("dtype", &self.dtype())
             .field("realized", &self.is_realized())
             .finish()
     }
@@ -118,7 +131,7 @@ fn broadcast(a: &[usize], b: &[usize]) -> Vec<usize> {
 }
 
 impl Tensor {
-    fn new(op: Op, src: Vec<Self>, shape: Vec<usize>, device: Device) -> Self {
+    fn new(op: Op, src: Vec<Self>, shape: Vec<usize>, device: Device, dtype: DType) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         numel(&shape);
         Self(Rc::new(UOp {
@@ -127,40 +140,144 @@ impl Tensor {
             src,
             shape,
             device,
+            dtype,
             buffer: OnceCell::new(),
         }))
     }
 
     fn apply(&self, op: Op, shape: Vec<usize>) -> Self {
-        Self::new(op, vec![self.clone()], shape, self.device())
+        Self::new(op, vec![self.clone()], shape, self.device(), self.dtype())
     }
 
     pub(crate) fn placeholder(&self) -> Self {
-        Self::new(Op::Buffer, vec![], self.0.shape.clone(), self.device())
+        Self::new(
+            Op::Buffer,
+            vec![],
+            self.0.shape.clone(),
+            self.device(),
+            self.dtype(),
+        )
     }
 
-    pub(crate) fn from_buffer(buffer: Rc<Buffer>, shape: Vec<usize>, device: Device) -> Self {
-        let t = Self::new(Op::Buffer, vec![], shape, device);
+    pub(crate) fn from_buffer(
+        buffer: Rc<Buffer>,
+        shape: Vec<usize>,
+        device: Device,
+        dtype: DType,
+    ) -> Self {
+        let t = Self::new(Op::Buffer, vec![], shape, device, dtype);
         t.0.buffer.get_or_init(|| buffer);
         t
     }
 
-    pub fn from_vec(data: Vec<f32>, shape: impl AsRef<[usize]>) -> Self {
-        assert_eq!(data.len(), numel(shape.as_ref()), "data and shape disagree");
+    pub fn from_bytes(bytes: Vec<u8>, shape: impl AsRef<[usize]>, dtype: DType) -> Self {
+        let expected = numel(shape.as_ref())
+            .checked_mul(dtype.itemsize())
+            .expect("byte size overflow");
+        assert_eq!(bytes.len(), expected, "data and shape disagree");
         Self::from_buffer(
-            Rc::new(Buffer::Cpu(data)),
+            Rc::new(Buffer::Cpu(bytes)),
             shape.as_ref().to_vec(),
             Device::Cpu,
+            dtype,
         )
+    }
+
+    pub fn from_slice<T: Element>(data: &[T], shape: impl AsRef<[usize]>) -> Self {
+        assert_eq!(data.len(), numel(shape.as_ref()), "data and shape disagree");
+        let width = T::DTYPE.itemsize();
+        let mut bytes = vec![0; data.len().checked_mul(width).expect("byte size overflow")];
+        for (x, out) in data.iter().zip(bytes.chunks_exact_mut(width)) {
+            x.write(out);
+        }
+        Self::from_bytes(bytes, shape, T::DTYPE)
+    }
+
+    pub fn from_vec(data: Vec<f32>, shape: impl AsRef<[usize]>) -> Self {
+        Self::from_slice(&data, shape)
     }
 
     pub fn full(shape: impl AsRef<[usize]>, value: f32) -> Self {
         Self::new(
-            Op::Const(value),
+            Op::Const(Scalar::Float(value as f64)),
             vec![],
             shape.as_ref().to_vec(),
             Device::Cpu,
+            DType::F32,
         )
+    }
+
+    pub fn dtype(&self) -> DType {
+        self.0.dtype
+    }
+    pub fn element_size(&self) -> usize {
+        self.dtype().itemsize()
+    }
+    pub fn nbytes(&self) -> usize {
+        self.numel()
+            .checked_mul(self.element_size())
+            .expect("byte size overflow")
+    }
+    pub fn is_floating_point(&self) -> bool {
+        self.dtype().is_float()
+    }
+
+    pub fn cast(&self, dtype: DType) -> Self {
+        if dtype == self.dtype() {
+            return self.clone();
+        }
+        Self::new(
+            Op::Cast,
+            vec![self.clone()],
+            self.0.shape.clone(),
+            self.device(),
+            dtype,
+        )
+    }
+
+    /// Reinterpret the bytes. A change of width rescales the final dimension.
+    pub fn bitcast(&self, dtype: DType) -> Self {
+        if dtype == self.dtype() {
+            return self.clone();
+        }
+        let mut shape = self.0.shape.clone();
+        if self.element_size() != dtype.itemsize() {
+            let last = shape.last_mut().expect("cannot resize a scalar bitcast");
+            let bytes = last
+                .checked_mul(self.element_size())
+                .expect("byte size overflow");
+            assert!(
+                bytes.is_multiple_of(dtype.itemsize()),
+                "bitcast does not preserve rows"
+            );
+            *last = bytes / dtype.itemsize();
+        }
+        Self::new(Op::Bitcast, vec![self.clone()], shape, self.device(), dtype)
+    }
+
+    pub fn float(&self) -> Self {
+        self.cast(DType::F32)
+    }
+    pub fn half(&self) -> Self {
+        self.cast(DType::F16)
+    }
+    pub fn bfloat16(&self) -> Self {
+        self.cast(DType::BF16)
+    }
+    pub fn double(&self) -> Self {
+        self.cast(DType::F64)
+    }
+    pub fn int(&self) -> Self {
+        self.cast(DType::I32)
+    }
+    pub fn long(&self) -> Self {
+        self.cast(DType::I64)
+    }
+    pub fn short(&self) -> Self {
+        self.cast(DType::I16)
+    }
+    pub fn bool(&self) -> Self {
+        self.cast(DType::Bool)
     }
 
     pub fn zeros(shape: impl AsRef<[usize]>) -> Self {
@@ -202,7 +319,13 @@ impl Tensor {
         if device == self.device() {
             return self.clone();
         }
-        Self::new(Op::Copy, vec![self.clone()], self.0.shape.clone(), device)
+        Self::new(
+            Op::Copy,
+            vec![self.clone()],
+            self.0.shape.clone(),
+            device,
+            self.dtype(),
+        )
     }
 
     pub fn detach(&self) -> Self {
@@ -222,11 +345,26 @@ impl Tensor {
             self.buffer()?,
             self.0.shape.clone(),
             self.device(),
+            self.dtype(),
         ))
     }
 
-    pub fn to_vec(&self) -> Result<Vec<f32>> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
         self.buffer()?.read()
+    }
+
+    pub fn to_vec_as<T: Element>(&self) -> Result<Vec<T>> {
+        let bytes = self.cast(T::DTYPE).to_bytes()?;
+        Ok(bytes.chunks(T::DTYPE.itemsize()).map(T::read).collect())
+    }
+
+    /// Read as float32. Use to_vec_as for exact integer and float64 values.
+    pub fn to_vec(&self) -> Result<Vec<f32>> {
+        self.to_vec_as()
+    }
+    pub fn item_as<T: Element>(&self) -> Result<T> {
+        assert_eq!(self.numel(), 1, "item requires one element");
+        Ok(self.to_vec_as()?[0])
     }
 
     pub fn item(&self) -> Result<f32> {
@@ -235,7 +373,29 @@ impl Tensor {
     }
 
     pub(crate) fn scalar(&self, value: f32) -> Self {
-        Self::new(Op::Const(value), vec![], vec![], self.device())
+        self.constant(Scalar::Float(value as f64))
+    }
+
+    pub(crate) fn constant(&self, value: Scalar) -> Self {
+        Self::new(
+            Op::Const(self.dtype().cast(value)),
+            vec![],
+            vec![],
+            self.device(),
+            self.dtype(),
+        )
+    }
+
+    fn float_scalar(&self, value: f32) -> Self {
+        self.as_float().scalar(value)
+    }
+
+    pub(crate) fn as_float(&self) -> Self {
+        if self.is_floating_point() {
+            self.clone()
+        } else {
+            self.float()
+        }
     }
 
     pub fn reshape(&self, shape: impl AsRef<[usize]>) -> Self {
@@ -324,18 +484,33 @@ impl Tensor {
         self.apply(Op::Shrink(bounds.to_vec()), shape)
     }
 
-    fn unary(&self, op: Unary) -> Self {
-        self.apply(Op::Unary(op), self.0.shape.clone())
+    pub(crate) fn unary(&self, op: Unary) -> Self {
+        let x = if matches!(op, Unary::Neg | Unary::Trunc) {
+            self.clone()
+        } else {
+            self.as_float()
+        };
+        x.apply(Op::Unary(op), self.0.shape.clone())
     }
 
-    fn binary(&self, rhs: &Self, op: Binary) -> Self {
+    pub(crate) fn binary(&self, rhs: &Self, op: Binary) -> Self {
         assert_eq!(self.device(), rhs.device(), "device mismatch");
         let shape = broadcast(self.shape(), rhs.shape());
+        let common = self.dtype().promote(rhs.dtype());
+        let dtype = if matches!(op, Binary::Less | Binary::Equal) {
+            DType::Bool
+        } else {
+            common
+        };
         Self::new(
             Op::Binary(op),
-            vec![self.expand(&shape), rhs.expand(&shape)],
+            vec![
+                self.cast(common).expand(&shape),
+                rhs.cast(common).expand(&shape),
+            ],
             shape,
             self.device(),
+            dtype,
         )
     }
 
@@ -354,11 +529,17 @@ impl Tensor {
         assert_eq!(self.device(), a.device(), "device mismatch");
         assert_eq!(self.device(), b.device(), "device mismatch");
         let shape = broadcast(self.shape(), &broadcast(a.shape(), b.shape()));
+        let dtype = a.dtype().promote(b.dtype());
         Self::new(
             Op::Where,
-            vec![self.expand(&shape), a.expand(&shape), b.expand(&shape)],
+            vec![
+                self.bool().expand(&shape),
+                a.cast(dtype).expand(&shape),
+                b.cast(dtype).expand(&shape),
+            ],
             shape,
             self.device(),
+            dtype,
         )
     }
 
@@ -431,23 +612,35 @@ impl Tensor {
     }
 
     pub fn sum_axes(&self, axes: &[isize], keepdim: bool) -> Self {
-        self.reduce(Reduce::Sum, &self.axes(axes), keepdim)
+        let sum =
+            self.cast(self.dtype().sum_acc_dtype())
+                .reduce(Reduce::Sum, &self.axes(axes), keepdim);
+        if self.is_floating_point() {
+            sum.cast(self.dtype())
+        } else {
+            sum
+        }
     }
 
     pub fn sum_axis(&self, axis: isize, keepdim: bool) -> Self {
         self.sum_axes(&[axis], keepdim)
     }
     pub fn sum(&self) -> Self {
-        self.reduce(Reduce::Sum, &(0..self.ndim()).collect::<Vec<_>>(), false)
+        self.sum_axes(&(0..self.ndim() as isize).collect::<Vec<_>>(), false)
     }
     pub fn mean(&self) -> Self {
-        self.sum() / self.numel() as f32
+        self.mean_axes(&(0..self.ndim() as isize).collect::<Vec<_>>(), false)
     }
 
     pub fn mean_axes(&self, axes: &[isize], keepdim: bool) -> Self {
         let axes = self.axes(axes);
         let count: usize = axes.iter().map(|&a| self.shape()[a]).product();
-        self.reduce(Reduce::Sum, &axes, keepdim) / count as f32
+        let dtype = self.as_float().dtype();
+        let sum = self
+            .cast(self.dtype().sum_acc_dtype())
+            .reduce(Reduce::Sum, &axes, keepdim)
+            .as_float();
+        (&sum / sum.constant(Scalar::Int(count as i128))).cast(dtype)
     }
 
     pub fn max_axis(&self, axis: isize, keepdim: bool) -> Self {
@@ -482,7 +675,9 @@ impl Tensor {
         } else {
             rhs.clone()
         };
-        (self.reshape(a) * w).sum_axis(-1, false)
+        (self.reshape(a) * w)
+            .sum_axis(-1, false)
+            .cast(self.dtype().promote(rhs.dtype()))
     }
 
     pub fn linear(&self, weight: &Self, bias: Option<&Self>) -> Self {
@@ -547,7 +742,11 @@ impl<const M: usize, const N: usize> From<[[f32; N]; M]> for Tensor {
 impl Neg for &Tensor {
     type Output = Tensor;
     fn neg(self) -> Tensor {
-        self.unary(Unary::Neg)
+        if self.dtype() == DType::Bool {
+            self.logical_not()
+        } else {
+            self.unary(Unary::Neg)
+        }
     }
 }
 
@@ -587,7 +786,7 @@ macro_rules! binary_op {
         impl $trait<f32> for &Tensor {
             type Output = Tensor;
             fn $method(self, rhs: f32) -> Tensor {
-                self.$method(&self.scalar(rhs))
+                self.$method(&self.float_scalar(rhs))
             }
         }
         impl $trait<f32> for Tensor {
@@ -599,7 +798,7 @@ macro_rules! binary_op {
         impl $trait<&Tensor> for f32 {
             type Output = Tensor;
             fn $method(self, rhs: &Tensor) -> Tensor {
-                rhs.scalar(self).$method(rhs)
+                rhs.float_scalar(self).$method(rhs)
             }
         }
         impl $trait<Tensor> for f32 {
@@ -613,5 +812,12 @@ macro_rules! binary_op {
 
 binary_op!(Add, add, |a: &Tensor, b: &Tensor| a.binary(b, Binary::Add));
 binary_op!(Mul, mul, |a: &Tensor, b: &Tensor| a.binary(b, Binary::Mul));
-binary_op!(Sub, sub, |a: &Tensor, b: &Tensor| a + (-b));
-binary_op!(Div, div, |a: &Tensor, b: &Tensor| a * b.reciprocal());
+binary_op!(Sub, sub, |a: &Tensor, b: &Tensor| {
+    let dtype = a.dtype().promote(b.dtype());
+    a.cast(dtype) + (-b.cast(dtype))
+});
+binary_op!(Div, div, |a: &Tensor, b: &Tensor| {
+    let t = a.dtype().promote(b.dtype());
+    let dtype = if t.is_float() { t } else { DType::F32 };
+    a.cast(dtype) * b.cast(dtype).reciprocal()
+});

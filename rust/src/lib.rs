@@ -1,4 +1,4 @@
-//! Lazy f32 tensor graphs, differentiation and execution on CPU or CUDA.
+//! Lazy typed tensor graphs, differentiation and execution on CPU or CUDA.
 //!
 //! ```
 //! use rustygrad::Tensor;
@@ -13,14 +13,17 @@ mod autograd;
 mod conv;
 #[cfg(feature = "cuda")]
 mod cuda;
+mod dtype;
 mod engine;
 mod jit;
 pub mod nn;
+mod ops;
 mod rng;
 mod tensor;
 
 pub use autograd::Gradients;
 pub use conv::Conv2dOptions;
+pub use dtype::{DType, Element};
 pub use jit::TinyJit;
 pub use rng::Generator;
 pub use tensor::Tensor;

@@ -21,7 +21,7 @@ tinygrad: For something between [PyTorch](https://github.com/pytorch/pytorch) an
 
 ---
 
-**Rust port** · [Build and run rustygrad on CPU or CUDA](rust/README.md). The native Rust crate supports float32 training and inference, including a port of the MNIST example.
+**Rust port** · [Build and run rustygrad on CPU or CUDA](rust/README.md). The native Rust crate supports training and inference, including a port of the MNIST example.
 
 tinygrad is an end-to-end deep learning stack:
 
