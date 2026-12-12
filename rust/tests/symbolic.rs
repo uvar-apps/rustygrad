@@ -90,7 +90,12 @@ fn cuda_polymorphic_launches() -> Result<()> {
         assert_eq!(p.to_vec()?, z.pad(&[(0, 0), (1, 512 - width)]).to_vec()?);
         assert_eq!(m.to_vec()?, z.mean_axes(&[1], false).to_vec()?);
         assert_eq!(s.to_vec()?, z.sum_axis(1, false).to_vec()?);
-        assert_eq!(jit.cuda_function_count(), 3, "width {width}");
+        let fused = std::env::var("NOOPT").as_deref() != Ok("1");
+        assert_eq!(
+            jit.cuda_function_count(),
+            if fused { 3 } else { 4 },
+            "width {width}"
+        );
     }
     assert_eq!(jit.specializations(), 7);
     Ok(())
@@ -390,6 +395,29 @@ mod capture {
             for (actual, expected) in [(loss, reference), (dx, a), (dy, b), (dw, c)] {
                 compare(&actual, &expected)?;
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn dynamic_storage_and_prebound_replay() -> Result<()> {
+        let n = Variable::new("n", 1, 64);
+        let jit = DynamicJit::capture([spec([n.dim()])], |[x]| {
+            let one = S::constant(Scalar::Int(1), DType::F32);
+            let y = (0..4).fold(x.clone(), |y, _| y.binary(&one, Binary::Add).contiguous());
+            [x, y]
+        })?;
+        for width in [1, 15, 64] {
+            let x = data(&[width]);
+            let compiled = jit.bind([&x], &Bindings::default())?;
+            let disabled = std::env::var("NO_MEMORY_PLANNER").as_deref() == Ok("1");
+            assert_eq!(compiled.planned_reuses(), if disabled { 0 } else { 2 });
+            let first = Tensor::run(&compiled, &[&x])?;
+            let second = Tensor::run(&compiled, &[&first[1]])?;
+            compare(&second[1], &(&x + 8.))?;
+            compare(&first[0], &x)?;
+            assert!(Tensor::run(&compiled, &[&data(&[width + 1])]).is_err());
         }
         Ok(())
     }

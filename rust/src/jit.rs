@@ -273,11 +273,36 @@ impl Schedule {
             .count()
     }
     pub fn compile(self) -> Result<Compiled> {
+        Compiled::build(self.0, Plan::compile)
+    }
+}
+
+impl Compiled {
+    #[cfg(feature = "cuda")]
+    pub(crate) fn bind_cuda(
+        specs: Vec<TensorSpec>,
+        outputs: Vec<(usize, TensorSpec)>,
+        device: Device,
+        kernels: impl Iterator<Item = Result<(crate::cuda::Program, Vec<usize>)>>,
+    ) -> Result<Self> {
+        let steps = kernels
+            .map(|pair| pair.map(|(program, indices)| Step::Run(program, indices)))
+            .collect::<Result<Vec<_>>>()?;
+        Self::build(
+            Linear {
+                specs,
+                steps,
+                outputs,
+            },
+            |program| Ok(Program::from_cuda(program, device)),
+        )
+    }
+    fn build<P>(linear: Linear<P>, compile: impl Fn(P) -> Result<Program>) -> Result<Self> {
         let Linear {
             specs,
             steps,
             outputs,
-        } = self.0;
+        } = linear;
         let mut last_use = vec![0; specs.len() + steps.len()];
         let mut programs = Vec::with_capacity(steps.len());
         for (n, step) in steps.into_iter().enumerate() {
@@ -291,7 +316,7 @@ impl Schedule {
                     for &i in &indices {
                         last_use[i] = n;
                     }
-                    Step::Run(plan.compile()?, indices)
+                    Step::Run(compile(plan)?, indices)
                 }
             });
         }

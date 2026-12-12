@@ -5,7 +5,7 @@ use super::{Bindings, Dim, InputSpec, bind_inputs, checked_shape};
 use crate::{
     Binary, DType, Device, Result, Scalar, Tensor, Unary,
     cuda::SymbolicProgram,
-    engine::{Axis, Buffer, Instr, Kernel, View},
+    engine::{Axis, Instr, Kernel, View},
     tensor::Reduce,
 };
 use std::{collections::HashMap, rc::Rc};
@@ -791,34 +791,34 @@ impl<const N: usize, const M: usize> DynamicJit<N, M> {
         self.run_with(inputs, &Bindings::default())
     }
     pub fn run_with(&self, inputs: [&Tensor; N], explicit: &Bindings) -> Result<[Tensor; M]> {
+        let compiled = self.bind(inputs, explicit)?;
+        Ok(Tensor::run(&compiled, &inputs)?.try_into().unwrap())
+    }
+
+    /// Resolve launch arguments and plan temporary storage for one binding.
+    /// Retain the result for repeated replay via `Tensor::run` at that shape.
+    pub fn bind(&self, inputs: [&Tensor; N], explicit: &Bindings) -> Result<crate::Compiled> {
         let b = bind_inputs(&self.specs, inputs, explicit)?;
         for (l, r) in &self.guards {
             if l.resolve(&b)? > r.resolve(&b)? {
                 return Err("symbolic view constraint failed".into());
             }
         }
+        let specs = self
+            .specs
+            .iter()
+            .map(|s| s.resolve(&b))
+            .collect::<Result<Vec<_>>>()?;
+        let device = specs.first().map_or(Device::Cuda, |s| s.device);
+        let outputs = self
+            .outputs
+            .iter()
+            .map(|(i, s)| Ok((*i, s.resolve(&b)?)))
+            .collect::<Result<Vec<_>>>()?;
         let programs = self
             .steps
             .iter()
-            .map(|s| s.program.bind(&b))
-            .collect::<Result<Vec<_>>>()?;
-        let mut slots = inputs
-            .iter()
-            .map(|x| x.buffer())
-            .collect::<Result<Vec<_>>>()?;
-        for (s, p) in self.steps.iter().zip(programs) {
-            let args = s.args.iter().map(|&i| slots[i].clone()).collect::<Vec<_>>();
-            slots.push(Rc::new(Buffer::Cuda(p.run(&args, None)?)));
-        }
-        let mut out = Vec::new();
-        for (i, s) in &self.outputs {
-            out.push(Tensor::from_buffer(
-                slots[*i].clone(),
-                s.resolve(&b)?.shape,
-                s.device,
-                s.dtype,
-            ));
-        }
-        Ok(out.try_into().unwrap())
+            .map(|s| Ok((s.program.bind(&b)?, s.args.clone())));
+        crate::Compiled::bind_cuda(specs, outputs, device, programs)
     }
 }

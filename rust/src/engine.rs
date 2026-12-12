@@ -521,6 +521,15 @@ impl Plan {
 }
 
 impl Program {
+    #[cfg(feature = "cuda")]
+    pub fn from_cuda(program: crate::cuda::Program, device: Device) -> Self {
+        Self {
+            executable: Executable::Cuda(program),
+            device,
+            label: "symbolic_cuda",
+        }
+    }
+
     pub fn lower(t: &Tensor) -> Result<(Self, Vec<Tensor>)> {
         let plan = Plan::lower(t, false);
         let inputs = plan.inputs().to_vec();
