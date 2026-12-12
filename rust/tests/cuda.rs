@@ -96,3 +96,40 @@ fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn long_reductions_split_with_neutral_tail() -> Result<()> {
+    use rustygrad::profile;
+    for n in [65536, 65539] {
+        let values: Vec<f32> = (0..3 * n).map(|i| -(i as f32 % 7.) - 1.).collect();
+        let x = Tensor::from_slice(&values, [3, n])
+            .to(Device::Cuda)
+            .materialize()?;
+        let jit = TinyJit::capture([&x], |[a]| {
+            Ok([
+                a.sum_axis(-1, false),
+                a.max_axis(-1, false),
+                a.square().sum(),
+            ])
+        })?;
+        let ([s, m, q], p) = profile::capture(|| jit.run([&x]))?;
+        assert_eq!(
+            p.events.iter().filter(|e| e.name == "reduce_sum").count(),
+            4
+        );
+        assert_eq!(
+            p.events.iter().filter(|e| e.name == "reduce_max").count(),
+            if n % 32 == 0 { 2 } else { 1 }
+        );
+        assert_eq!(
+            s.to_vec()?,
+            values
+                .chunks(n)
+                .map(|x| x.iter().sum::<f32>())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(m.to_vec()?, [-1.; 3]);
+        assert_eq!(q.item()?, values.iter().map(|x| x * x).sum::<f32>());
+    }
+    Ok(())
+}

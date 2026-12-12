@@ -168,6 +168,23 @@ fn expression(instr: Instr, dt: DType, code: &[(DType, Instr)]) -> String {
     round(dt, expr)
 }
 
+// Prove that the iteration space, the final loop increment and every
+// intermediate address fit. A small slice can index a much larger buffer.
+fn narrow_indices(k: &Kernel) -> bool {
+    let limit = u32::MAX as usize;
+    k.size.saturating_mul(k.count.max(1)) <= limit - THREADS as usize
+        && k.views.iter().all(|view| {
+            let mut end = view.offset;
+            for axis in &view.axes {
+                if axis.divisor > limit || axis.extent > limit || axis.stride > limit {
+                    return false;
+                }
+                end = end.saturating_add((axis.extent - 1).saturating_mul(axis.stride));
+            }
+            end <= limit
+        })
+}
+
 pub(crate) fn render(
     kernel: &Kernel,
     parallel: bool,
@@ -178,6 +195,21 @@ pub(crate) fn render(
     let dt = kernel.dtype;
     let ty = value_type(dt);
     let mut src = header.to_owned();
+    #[cfg(feature = "cuda")]
+    let shuffle = parallel
+        && header == CUDA
+        && dt == DType::F32
+        && matches!(
+            kernel.reduce,
+            Some(crate::tensor::Reduce::Sum | crate::tensor::Reduce::Max)
+        );
+    #[cfg(not(feature = "cuda"))]
+    let shuffle = false;
+    if shuffle {
+        src.push_str(include_str!("cuda/reduce.cuh"));
+    }
+    let narrow = !host && narrow_indices(kernel);
+    let suffix = if narrow { "U" } else { "ULL" };
     if kernel
         .code
         .iter()
@@ -217,12 +249,17 @@ pub(crate) fn render(
         for (i, input) in inputs.iter().enumerate() {
             write!(src, ", GLOBAL const {} *in{i}", storage_type(input.dtype())).unwrap();
         }
-        src.push_str(") {\n  typedef u64 idx;\n  const idx tid = LANE;\n");
+        let index_type = if narrow { "unsigned" } else { "u64" };
+        writeln!(
+            src,
+            ") {{\n  typedef {index_type} idx;\n  const idx tid = LANE;"
+        )
+        .unwrap();
         if parallel {
             src.push_str("  const idx gid = BLOCK;\n");
         } else {
             src.push_str("  const idx gid = (idx)BLOCK * BLOCK_SIZE + tid;\n");
-            writeln!(src, "  if (gid >= {}ULL) return;", kernel.size).unwrap();
+            writeln!(src, "  if (gid >= {}{suffix}) return;", kernel.size).unwrap();
         }
     }
     let init = kernel.reduce.map_or(Scalar::Int(0), |op| op.identity(dt));
@@ -238,32 +275,32 @@ pub(crate) fn render(
         }
         writeln!(
             src,
-            "  for (idx r = {start}; r < {}ULL; r += {step}) {{",
+            "  for (idx r = {start}; r < {}{suffix}; r += {step}) {{",
             kernel.count
         )
         .unwrap();
-        writeln!(src, "    const idx i0 = r * {}ULL + gid;", kernel.size).unwrap();
+        writeln!(src, "    const idx i0 = r * {}{suffix} + gid;", kernel.size).unwrap();
         for (j, view) in kernel.views.iter().enumerate() {
             let id = j + 1;
-            let mut index = format!("{}ULL", view.offset);
+            let mut index = format!("{}{suffix}", view.offset);
             let mut checks = vec![];
             for axis in &view.axes {
                 let coord = format!(
-                    "(i{} / {}ULL % {}ULL)",
+                    "(i{} / {}{suffix} % {}{suffix})",
                     view.parent, axis.divisor, axis.extent
                 );
                 let coord = if let Some((lo, hi)) = axis.valid {
-                    checks.push(format!("{coord} >= {lo}ULL && {coord} < {hi}ULL"));
-                    format!("({coord} - {lo}ULL)")
+                    checks.push(format!("{coord} >= {lo}{suffix} && {coord} < {hi}{suffix}"));
+                    format!("({coord} - {lo}{suffix})")
                 } else {
                     coord
                 };
                 let coord = if axis.reverse {
-                    format!("({}ULL - {coord})", axis.extent - 1)
+                    format!("({}{suffix} - {coord})", axis.extent - 1)
                 } else {
                     coord
                 };
-                write!(index, " + {coord} * {}ULL", axis.stride).unwrap();
+                write!(index, " + {coord} * {}{suffix}", axis.stride).unwrap();
             }
             if !checks.is_empty() {
                 writeln!(src, "    const bool valid{id} = {};", checks.join(" && ")).unwrap();
@@ -288,7 +325,14 @@ pub(crate) fn render(
         };
         writeln!(src, "    acc = {value};\n  }}").unwrap();
     }
-    if parallel {
+    if shuffle {
+        let max = matches!(kernel.reduce, Some(crate::tensor::Reduce::Max));
+        writeln!(
+            src,
+            "  acc = block_reduce<{max}>(acc);\n  if (tid == 0) out[gid] = acc;"
+        )
+        .unwrap();
+    } else if parallel {
         let op = kernel.reduce.unwrap();
         writeln!(src, "  LOCAL {ty} tmp[{THREADS}];").unwrap();
         src.push_str(
@@ -315,4 +359,41 @@ pub(crate) fn render(
     }
     src.push_str("}\n");
     src
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Axis, View};
+
+    #[test]
+    fn prove_all_offsets_fit_before_narrowing() {
+        let mut k = Kernel {
+            size: 1024,
+            count: 1024,
+            dtype: DType::F32,
+            code: vec![],
+            views: vec![],
+            reduce: None,
+        };
+        assert!(narrow_indices(&k));
+        let limit = u32::MAX as usize;
+        k.views.push(View {
+            parent: 0,
+            offset: limit - 1,
+            axes: vec![Axis {
+                divisor: 1,
+                extent: 2,
+                stride: 1,
+                valid: None,
+                reverse: false,
+            }],
+        });
+        assert!(narrow_indices(&k));
+        k.views[0].offset += 1;
+        assert!(!narrow_indices(&k));
+        k.views.clear();
+        k.count = limit / 1024 + 1;
+        assert!(!narrow_indices(&k));
+    }
 }

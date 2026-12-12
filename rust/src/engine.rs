@@ -273,6 +273,35 @@ pub(crate) enum Plan {
     Scalar(Kernel, Device, Vec<Tensor>),
 }
 
+// A single block cannot saturate the GPU for a long reduction. Partition
+// its input into contiguous ranges, then reduce the small partial tensor.
+// The ordinary scheduler handles both kernels, including buffer lifetimes.
+#[cfg(feature = "cuda")]
+fn split_reduction(t: &Tensor) -> Option<Tensor> {
+    let Op::Reduce(op @ (Reduce::Sum | Reduce::Max), n) = t.0.op else {
+        return None;
+    };
+    let size = t.numel();
+    if !(1..=32).contains(&size) {
+        return None;
+    }
+    let x = &t.0.src[0];
+    let count = numel(&x.shape()[..n]);
+    if count < 16384 {
+        return None;
+    }
+    let parts = (count / 2048).min(1024 / size).next_power_of_two();
+    let width = count.div_ceil(parts);
+    let pad = width.checked_mul(parts)?.checked_sub(count)?;
+    // A zero-filled tail is only neutral for sums.
+    if pad != 0 && matches!(op, Reduce::Max) {
+        return None;
+    }
+    let source = x.reshape([count, size]).pad(&[(0, pad), (0, 0)]);
+    let partial = source.reshape([parts, width, size]).reduce(op, &[1], false);
+    Some(partial.reduce(op, &[0], false))
+}
+
 impl Plan {
     pub fn lower(t: &Tensor) -> Self {
         if t.device() == Device::Disk {
@@ -290,6 +319,14 @@ impl Plan {
         if supports_mma && let Some(mma) = crate::mma::Mma::recognize(t) {
             return Self::Mma(mma);
         }
+        #[cfg(feature = "cuda")]
+        let split = if t.device() == Device::Cuda {
+            split_reduction(t)
+        } else {
+            None
+        };
+        #[cfg(feature = "cuda")]
+        let t = split.as_ref().unwrap_or(t);
         let (kernel, inputs) = Kernel::lower(t);
         Self::Scalar(kernel, t.device(), inputs)
     }
