@@ -1,6 +1,6 @@
 # CUDA performance against Python tinygrad
 
-On 12 December 2026 the optimized Rust build had lower median warm replay time on all 11 workloads below. The measured speedups were 2.01× to 13.19× with ten replays per sample. These comparisons cover CUDA dispatch and execution for the listed shapes on one laptop. They leave cold compilation, transfers, full training throughput, other devices and other shapes unmeasured.
+On 12 December 2026 the optimized Rust build had lower median warm replay time on all 11 workloads below. The measured speedups were 1.97× to 26.19× with ten replays per sample and 2.61× to 18.34× with one synchronized replay per sample. These comparisons cover CUDA dispatch and execution for the listed shapes on one laptop. They leave cold compilation, transfers, full training throughput, other devices and other shapes unmeasured.
 
 ## Reproduce
 
@@ -15,7 +15,7 @@ The [Python driver](bench.py) uses the local tinygrad checkout and builds the [R
 
 The driver checks shapes, FP32 output dtype and every output value. It allows a relative error of 1e-5 plus the per-workload absolute tolerances in the driver to accommodate floating-point reduction order. The speed check is optional and fails if any selected Rust median exceeds Python's. Use positional case names to run a subset.
 
-Hardware was a GeForce RTX 2070 Max-Q with 8,192 MiB, compute capability 7.5, NVIDIA driver 615.71.09 and CUDA 13.3.73 on CachyOS. The tests used Rust 1.98.1, Python 3.13.14, the Rust implementation at `779aa4c30` and the unchanged Python tinygrad tree at `ed46a0d7e`. GPU clocks were dynamic. The driver ran Python first for each case. The two repeat settings came from separate runs, so clock changes and thermal conditions can affect the numbers.
+Hardware was a GeForce RTX 2070 Max-Q with 8,192 MiB, compute capability 7.5, NVIDIA driver 615.71.09 and CUDA 13.3.73 on CachyOS. The tests used Rust 1.98.1, Python 3.13.14, the Rust implementation at `ea1f7625e` and the unchanged Python tinygrad tree at `ed46a0d7e`. GPU clocks were dynamic. The driver ran Python first for each case. The two repeat settings came from separate runs, so clock changes and thermal conditions can affect the numbers.
 
 ## Direct comparison
 
@@ -23,17 +23,17 @@ Times are microseconds per replay. Speedup and maximum absolute error refer to t
 
 | Case | Python ×10 | Rust ×10 | Speedup | Max abs error | Python ×1 | Rust ×1 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `half256` | 200.68 | 15.45 | 12.99× | 0 | 211.41 | 15.28 |
-| `half1024` | 490.31 | 192.68 | 2.54× | 0 | 496.39 | 149.25 |
-| `half_t` | 340.03 | 169.12 | 2.01× | 0 | 433.75 | 148.16 |
-| `float` | 2691.39 | 878.37 | 3.06× | 0 | 4127.02 | 660.10 |
-| `affine` | 203.09 | 38.46 | 5.28× | 0 | 233.93 | 43.05 |
-| `rows` | 159.09 | 12.06 | 13.19× | 1.38e-05 | 183.13 | 17.21 |
-| `sum` | 164.43 | 12.51 | 13.14× | 0.000214 | 186.36 | 17.45 |
-| `softmax` | 178.86 | 27.02 | 6.62× | 4.66e-10 | 259.52 | 31.78 |
-| `conv` | 207.71 | 42.88 | 4.84× | 0 | 268.82 | 48.88 |
-| `classifier` | 357.46 | 133.59 | 2.68× | 1.49e-08 | 458.26 | 110.76 |
-| `weight_grad` | 600.98 | 266.99 | 2.25× | 0 | 725.00 | 267.47 |
+| `half256` | 216.90 | 8.28 | 26.19× | 0 | 237.84 | 12.97 |
+| `half1024` | 263.31 | 111.04 | 2.37× | 0 | 442.88 | 115.94 |
+| `half_t` | 337.80 | 171.60 | 1.97× | 0 | 405.65 | 111.10 |
+| `float` | 2779.64 | 908.12 | 3.06× | 0 | 2989.30 | 671.47 |
+| `affine` | 205.09 | 38.40 | 5.34× | 0 | 245.55 | 43.35 |
+| `rows` | 165.69 | 12.11 | 13.68× | 1.38e-05 | 190.56 | 16.94 |
+| `sum` | 175.73 | 12.54 | 14.01× | 0.000214 | 195.08 | 17.08 |
+| `softmax` | 207.40 | 27.01 | 7.68× | 4.66e-10 | 269.84 | 31.71 |
+| `conv` | 233.80 | 43.28 | 5.40× | 0 | 285.43 | 49.80 |
+| `classifier` | 399.53 | 147.63 | 2.71× | 1.49e-08 | 469.26 | 113.37 |
+| `weight_grad` | 658.20 | 202.66 | 3.25× | 0 | 648.98 | 248.26 |
 
 - `half256` and `half1024` multiply square FP16 matrices with FP32 accumulation. `half_t` multiplies a 512 × 1024 matrix by the transpose of 1536 × 1024 FP16 weights. `float` multiplies square 1024 × 1024 FP32 matrices.
 - `affine`, `rows`, `sum` and `softmax` use 1024 × 1024 FP32 inputs. The operations are ReLU of 1.5x + y, last-axis sum, total sum and last-axis softmax.
@@ -41,7 +41,9 @@ Times are microseconds per replay. Speedup and maximum absolute error refer to t
 - `classifier` runs 64 grayscale 28 × 28 images through two convolutions with 16 and 32 channels, each followed by ReLU and 2 × 2 max pooling, then an 800 × 10 projection and softmax. It uses synthetic inputs and weights.
 - `weight_grad` computes the gradient with respect to W of the mean squared ReLU of XW. X and W are 512 × 512 FP32 matrices.
 
-## Before and after the compiler changes
+Short workloads are particularly sensitive to dispatch overhead and clock changes. For example, an earlier run at `4e7ee086f` measured 199.13 µs for Python and 13.06 µs for Rust on `half256`, a 15.25× ratio. The table reports the final run. The replay ratios include host overhead and should not be extrapolated to raw GPU throughput.
+
+## Before and after the earlier compiler changes
 
 A separate run timed Python, then the original Rust implementation, then the optimized one using the same inputs and ten replays per sample. Both Rust builds passed the full numerical comparison with Python. The unchanged affine timing illustrates the difference between a compiler improvement and an existing advantage in dispatch time.
 
@@ -81,4 +83,6 @@ The [JIT pass](src/jit/opt.rs) shares pure subexpressions across outputs and sim
 
 ## Validation
 
-The all-features Rust run passed 104 tests, including live reference comparisons. Compute Sanitizer reported zero memory errors in the CUDA, core, interpreter and parity suites and zero race hazards in the CUDA suite. The [Rust MNIST example](examples/beautiful_mnist.rs) finished 70 Adam steps with batch size 512, seed 42 and final loss 0.07265. It classified 9,785 of 10,000 test images correctly. This checks training after changes to gradient lowering and floating-point reduction order. The Python reference checks passed 100 tests and 23 subtests. See [validation commands](VALIDATION.md).
+See [CUDA verification](CUDA.md) for the current runtime, numerical and upstream adapter tests. The measured cases use default settings including `BEAM=0`. Launch tuning is optional.
+
+For the earlier implementation at `779aa4c30`, the all-features Rust run passed 104 tests, including live reference comparisons. Compute Sanitizer reported zero memory errors in the CUDA, core, interpreter and parity suites and zero race hazards in the CUDA suite. The [Rust MNIST example](examples/beautiful_mnist.rs) finished 70 Adam steps with batch size 512, seed 42 and final loss 0.07265. It classified 9,785 of 10,000 test images correctly. This checks training after changes to gradient lowering and floating-point reduction order. The Python reference checks passed 100 tests and 23 subtests. See [validation commands](VALIDATION.md).

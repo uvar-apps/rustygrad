@@ -6,7 +6,7 @@ Run commands from the repository root. The default CPU backend interprets tensor
 
 | Feature | What it enables | Host requirements |
 | --- | --- | --- |
-| `cuda` | NVRTC compilation and CUDA driver execution on device zero | CUDA toolkit with `nvcc` on PATH, NVRTC, NVIDIA driver |
+| `cuda` | [Indexed CUDA devices, NVRTC, NVCC and PTX](CUDA.md) | CUDA toolkit with `nvcc` on PATH, NVRTC, NVIDIA driver |
 | `opencl` | OpenCL C compilation and execution on the first GPU | OpenCL loader and GPU driver with fp64 support for compact float conversion |
 | `webgpu` | WGSL compute shaders on the high-performance Vulkan adapter | A hardware Vulkan driver. The complete WebGPU tests require native wgpu extensions for 64-bit integers and doubles. |
 | `clang` | Parallel native CPU kernels when `RUSTYGRAD_CPU=clang` | Clang on PATH and a host that supports shared libraries |
@@ -27,7 +27,9 @@ RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 
 `DEV=PYTHON` runs the Rust instruction interpreter with 32 lanes. `DEV=PYTHON::sm_75` also emulates the register layout of aligned Turing tensor products. Both run on the host and work without a Python installation. Select `DEV=CUDA` to run on the GPU.
 
-Set `DEBUG=4` to print CUDA C or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
+Use `DEV=CUDA:0` to select an ordinal, `DEV=CUDA:PTX` for direct PTX lowering or `DEV=CUDA:NVCC` for NVCC. The [CUDA guide](CUDA.md) covers launch tuning, the persistent compiler cache, external storage, synchronization, the optional Python runtime adapter and the limits of testing on one GPU.
+
+Set `DEBUG=4` to print CUDA C, PTX or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
 
 On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and emits [16 by 8 by 8 Tensor Core operations](src/cuda/mma.cu) with float32 accumulation. The row count must be divisible by 16 and the column and contraction lengths by 8. Use `x.matmul_dtype(&w, DType::F32)` to keep the result in float32. The default returns the promoted input type. Set `TC=0` before compilation to disable half-precision Tensor Core selection. The two paths can round products differently.
 
@@ -40,7 +42,7 @@ DEV=CUDA python -m rust.bench --check-speed
 DEV=CUDA python -m rust.bench --repeats 1 half1024 classifier weight_grad
 ```
 
-The [JIT optimizer](src/jit/opt.rs) shares pure subexpressions and simplifies chains of views before scheduling. CUDA can tile [half](src/cuda/tiled_mma.cu) and [float](src/cuda/tiled_float.cu) matrix products, split large reductions, and select [specialized convolution and softmax kernels](src/cuda/fusion.rs). These paths use native Rust graph lowering and NVRTC. Python is only needed for the reference side of the comparison.
+The [JIT optimizer](src/jit/opt.rs) shares pure subexpressions and simplifies chains of views before scheduling. CUDA can tile [half](src/cuda/tiled_mma.cu) and [float](src/cuda/tiled_float.cu) matrix products, split large reductions, and select [specialized convolution and softmax kernels](src/cuda/fusion.rs). The Rust scheduler selects specialized CUDA C kernels and general CUDA C or PTX programs. Set `BEAM=2` to time candidate scalar launches and reuse the winner during replay. Python is only needed for the reference side of the comparison.
 
 ## Profile a compiled graph
 
@@ -117,14 +119,14 @@ fn main() -> Result<()> {
 | [tensor.rs](src/tensor.rs), [conv.rs](src/conv.rs) | Construct immutable graphs. Express matrix products, sliding windows, grouped convolution and pooling through views, arithmetic and reductions. |
 | [autograd.rs](src/autograd.rs) | Build a reverse graph, accumulating shared paths and summing broadcast gradients back to each input shape. |
 | [engine.rs](src/engine.rs), [cstyle.rs](src/cstyle.rs) | Lower graph operations to scalar instructions. Interpret the instructions or emit C for Clang, CUDA or OpenCL. [WebGPU](src/webgpu.rs) uses the [WGSL renderer](src/webgpu/wgsl.rs). |
-| [jit.rs](src/jit.rs), [symbolic.rs](src/symbolic.rs) | Export, compile and replay pure computations. Keep changing weights in the input list. A closure captures other weights once per specialization. |
+| [jit.rs](src/jit.rs), [symbolic.rs](src/symbolic.rs) | Export, compile and replay graphs. TinyJit captures CUDA stores in order. Keep changing weights in the input list. A closure captures other weights once per specialization. |
 | [multi.rs](src/multi.rs) | Partition or replicate a tensor across devices and combine local reductions. |
 | [nn](src/nn.rs), [optimizers](src/nn/optim.rs) | Build layers and update parameters. Use an optimizer's `capture` method for compiled training with reusable moment buffers. |
 | [state](src/nn/state.rs), [GGUF](src/llm/gguf.rs) | Read checkpoints and keep packed weights on disk until transfer. |
 
 [The memory planner](src/jit/memory.rs) tracks the last use of each temporary in a compiled graph. It reuses equal-sized buffers on the same device when ownership permits. `Compiled::planned_reuses()` reports the number of assignments. Set `NO_MEMORY_PLANNER=1` before compilation to disable reuse.
 
-Cloning a Rust handle shares its graph. Use `clone_to(device)` for an independent allocation. `realize()` caches storage while preserving differentiation. `materialize()` starts a fresh leaf. `backward()` returns a separate gradient map for each scalar loss. Use `backward_with()` for an explicit seed. Optimizers replace the handles passed by mutable reference. Preserve their order between steps.
+Cloning a Rust handle shares its graph. A realized CUDA assignment can update shared storage, including through [supported views](CUDA.md#implementation-and-limits). Use `clone_to(device)` for an independent allocation. `realize()` caches storage while preserving differentiation. `materialize()` starts a fresh leaf. `backward()` returns a separate gradient map for each scalar loss. Use `backward_with()` for an explicit seed. Optimizers replace the handles passed by mutable reference. Preserve their order between steps.
 
 [DType](src/dtype.rs) covers all 17 concrete scalar storage formats. Use `Tensor::from_slice` and `to_vec_as::<T>()` for typed data, `to_vec()` for float32 conversion and `to_bytes()` to preserve storage bits. Shape errors generally panic. Execution and file errors return `Result`.
 

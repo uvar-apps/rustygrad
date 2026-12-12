@@ -1,14 +1,22 @@
 # Rust port validation
 
-See the [CUDA performance comparison](PERFORMANCE.md) for the later compiler changes, numerical checks and warm replay measurements against Python.
+The [CUDA guide](CUDA.md) describes the current device, memory and compiler tests. It reports runs of upstream Python tests through the Rust CUDA adapter separately from native Rust tests. The [paired benchmarks](PERFORMANCE.md) check warm replay against Python.
+
+## CUDA update on 12 December 2026
+
+The Rust code at `ea1f7625e` passed all 124 tests in the all-features run with live reference checks enabled. This is a count across the crate, including CPU, GPU, integration and documentation tests. Compute Sanitizer reported zero memory errors in nine suites and zero race hazards in three. The [CUDA guide](CUDA.md#validate-the-native-port) lists the coverage and the separate test for intentional API errors.
+
+With the optional adapter, the selected upstream CUDA tests passed 1,324 cases and 131 subtests, plus two PyTorch GPU interoperability tests. There were 104 skips and 18 expected failures. The [PTX and NVCC results](CUDA.md#upstream-results-on-12-december-2026) repeat some of these cases. This host has a single physical GPU, so peer transfers and multi-GPU execution remain unverified.
+
+## Earlier baseline
 
 These observations are for the Rust implementation at `d2f50d5a1` against the Python checkout at `ed46a0d7e`, tested on 12 December 2026. They cover selected workloads. See [compatibility](COMPATIBILITY.md) for the missing features and [build instructions](README.md) for dependencies and dataset setup.
 
-## Test host
+### Test host
 
 CachyOS x86-64 laptop with an NVIDIA GeForce RTX 2070 Max-Q, 8,192 MiB of VRAM, compute capability 7.5, driver 615.71.09 and CUDA 13.3.73. The toolchains were Rust 1.98.1, Clang 22.1.8 and Python 3.13.14. The CUDA, OpenCL and Vulkan tests used the same NVIDIA GPU. The port required no manual changes to kernel modules.
 
-## Workloads
+### Workloads
 
 | Workload | Result |
 | --- | --- |
@@ -22,7 +30,7 @@ CachyOS x86-64 laptop with an NVIDIA GeForce RTX 2070 Max-Q, 8,192 MiB of VRAM, 
 
 The all-features run includes checks that generate reference values with Python. The compiled Rust examples do not require Python.
 
-## Reproduce
+### Reproduce
 
 Run from the repository root in an environment with the [test dependencies](README.md#verify). The upstream chat tests also use the `openai`, `requests` and `jinja2` packages with a local server.
 
@@ -45,7 +53,7 @@ compute-sanitizer --tool memcheck --target-processes application-only \
   --error-exitcode 1 "$test_binary" --include-ignored --test-threads=12
 ```
 
-## Kernel timing
+### Kernel timing
 
 The [matrix benchmark](examples/bench_matmul.rs) measured a compiled 1,024 × 1,024 product with half inputs and float32 accumulation. One warmup preceded 21 timed launches per configuration. The median CUDA event duration was 2.67 ms for the SM 7.5 matrix instruction path and 83.92 ms with `TC=0`. These figures exclude compilation and host transfers. They describe this kernel and shape on one laptop. The two paths round products differently.
 
