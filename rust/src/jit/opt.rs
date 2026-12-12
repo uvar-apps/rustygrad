@@ -70,12 +70,88 @@ fn pure(op: &Op) -> Option<Pure> {
     })
 }
 
+// Look through shape-only operations, never through an allocation whose
+// contents may have changed since it was created.
+fn integer(mut t: &Tensor) -> Option<i128> {
+    while !t.is_realized() && t.0.shards.is_none() {
+        match t.0.op {
+            Op::Expand | Op::Reshape => t = &t.0.src[0],
+            Op::Const(Scalar::Int(v)) => return Some(v),
+            _ => break,
+        }
+    }
+    None
+}
+
 fn simplify(t: Tensor) -> Tensor {
+    // Preserve floating-point signed zero, NaNs and intermediate rounding.
+    if t.dtype().is_int()
+        && let Op::Binary(op) = t.0.op
+    {
+        let a = &t.0.src[0];
+        let b = &t.0.src[1];
+        let identity = match op {
+            Binary::Add | Binary::Or | Binary::Xor | Binary::Shl | Binary::Shr => Some(0),
+            Binary::Mul | Binary::TruncDiv => Some(1),
+            _ => None,
+        };
+        if let Some(id) = identity {
+            if integer(b) == Some(id) {
+                return a.clone();
+            }
+            if matches!(op, Binary::Add | Binary::Or | Binary::Xor | Binary::Mul)
+                && integer(a) == Some(id)
+            {
+                return b.clone();
+            }
+        }
+    }
     if let Some(x) = t.0.src.first()
         && !x.is_realized()
         && x.0.shards.is_none()
     {
         match (&t.0.op, &x.0.op) {
+            (Op::Flip(p), Op::Flip(q)) => {
+                let axes = (0..t.ndim())
+                    .filter(|i| p.contains(i) != q.contains(i))
+                    .collect::<Vec<_>>();
+                let base = &x.0.src[0];
+                return if axes.is_empty() {
+                    base.clone()
+                } else {
+                    base.apply(Op::Flip(axes), t.shape().to_vec())
+                };
+            }
+            (Op::Shrink(p), Op::Shrink(q)) => {
+                let ranges = p
+                    .iter()
+                    .zip(q)
+                    .map(|(&(l, h), &(start, _))| (l + start, h + start))
+                    .collect::<Vec<_>>();
+                return x.0.src[0].shrink(&ranges);
+            }
+            (Op::Pad(p), Op::Pad(q)) => {
+                let padding = p
+                    .iter()
+                    .zip(q)
+                    .map(|(&(a, b), &(c, d))| (a + c, b + d))
+                    .collect::<Vec<_>>();
+                return x.0.src[0].pad(&padding);
+            }
+            (Op::Shrink(p), Op::Pad(q)) => {
+                let base = &x.0.src[0];
+                let ranges = p
+                    .iter()
+                    .zip(q)
+                    .zip(base.shape())
+                    .map(|((&(l, h), &(start, _)), &size)| {
+                        (l >= start && h <= start + size).then(|| (l - start, h - start))
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if let Some(ranges) = ranges {
+                    return base.shrink(&ranges);
+                }
+            }
             (Op::Reshape, Op::Reshape) => return x.0.src[0].reshape(t.shape()),
             (Op::Expand, Op::Expand) => return x.0.src[0].expand(t.shape()),
             (Op::Permute(p), Op::Permute(q)) => {

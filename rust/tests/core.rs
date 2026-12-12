@@ -582,3 +582,27 @@ fn schedule_shares_pure_reductions_across_outputs() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn compiled_view_composition_and_integer_identities() -> Result<()> {
+    for dev in devices() {
+        let x = Tensor::arange(12).reshape([3, 4]).to(dev).materialize()?;
+        let view = x
+            .flip(&[0, 1])
+            .flip(&[1, 0])
+            .pad(&[(1, 2), (0, 1)])
+            .pad(&[(2, 1), (1, 1)])
+            .shrink(&[(3, 6), (1, 5)]);
+        let simplified = &view + view.const_like(0.);
+        let (plan, inputs) = Tensor::linear_with_externs(&[&simplified])?;
+        assert_eq!(plan.kernel_count(), 0);
+        let result = Tensor::run(&plan.compile()?, &inputs.iter().collect::<Vec<_>>())?;
+        assert_eq!(result[0].to_bytes()?, x.to_bytes()?);
+        let sub = x.shrink(&[(0, 2), (1, 4)]).shrink(&[(1, 2), (0, 2)]);
+        let y = sub.pad(&[(0, 1), (1, 0)]).shrink(&[(0, 1), (0, 3)]);
+        let (plan, inputs) = Tensor::linear_with_externs(&[&y])?;
+        let out = Tensor::run(&plan.compile()?, &inputs.iter().collect::<Vec<_>>())?;
+        assert_eq!(out[0].to_vec()?, [0., 5., 6.]);
+    }
+    Ok(())
+}
