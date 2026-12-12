@@ -1,7 +1,7 @@
 //! Sliding windows, pooling and convolution use movement and reduction
 //! primitives so they share the same code generation and gradient rules.
 use crate::Tensor;
-use crate::tensor::{Reduce, axis_index, numel};
+use crate::tensor::{Op, Reduce, axis_index, numel};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ConvOptions<const D: usize> {
@@ -30,34 +30,60 @@ impl Tensor {
     /// Replace an axis by the number of sliding windows and append window size.
     pub fn unfold(&self, axis: isize, size: usize, step: usize, dilation: usize) -> Self {
         let axis = axis_index(axis, self.ndim());
-        let x = self.transpose(axis as isize, -1);
-        let (&n, prefix) = x.shape().split_last().unwrap();
+        let n = self.shape()[axis];
         assert!(size > 0 && step > 0 && dilation > 0, "invalid window");
         let span = (size - 1).checked_mul(dilation).expect("window overflow");
         assert!(span < n, "kernel larger than input");
-        let count = (n - span).div_ceil(step);
-        let outer = numel(prefix);
-        // Each successive row of the repeated input starts 'dilation'
-        // elements later modulo n. Keep the first lane of each stride.
-        let width = numel(&[count, step]);
-        let copies = width.saturating_sub(dilation).div_ceil(n).max(1);
-        let pitch = numel(&[copies, n])
-            .checked_add(dilation)
-            .expect("window overflow");
-        let total = numel(&[size, pitch]);
-        let repeats = total.div_ceil(n);
-        let windows = x
-            .reshape([outer, 1, n])
-            .expand([outer, repeats, n])
-            .reshape([outer, numel(&[repeats, n])])
-            .shrink(&[(0, outer), (0, total)])
-            .reshape([outer, size, pitch])
-            .shrink(&[(0, outer), (0, size), (0, width)])
-            .reshape([outer, size, count, step])
-            .shrink(&[(0, outer), (0, size), (0, count), (0, 1)]);
-        let mut shape = prefix.to_vec();
-        shape.extend([size, count]);
-        windows.reshape(shape).t().transpose(axis as isize, -2)
+        let mut shape = self.shape().to_vec();
+        shape[axis] = (n - span).div_ceil(step);
+        shape.push(size);
+        self.apply(
+            Op::Unfold {
+                axis,
+                step,
+                dilation,
+            },
+            shape,
+        )
+    }
+
+    // Adjoint of the strided window view. Position i receives the sum of
+    // g[..., r, (i-r*dilation)/step] over taps r. Insert the stride holes
+    // and read along diagonals of the padded rows, without atomics.
+    pub(crate) fn fold_gradient(
+        &self,
+        axis: usize,
+        n: usize,
+        step: usize,
+        dilation: usize,
+    ) -> Self {
+        let axis = axis as isize;
+        let mut rows = self.transpose(axis, -2).t();
+        let (size, count) = (rows.size(-2), rows.size(-1));
+        let width = (count - 1) * step + 1;
+        if step > 1 && count > 1 {
+            let mut pad = vec![(0, 0); rows.ndim()];
+            pad.push((0, step - 1));
+            rows = rows
+                .unsqueeze(-1)
+                .pad(&pad)
+                .flatten(-2)
+                .narrow(-1, 0, width);
+        }
+        let span = (size - 1) * dilation;
+        let mut pad = vec![(0, 0); rows.ndim()];
+        *pad.last_mut().unwrap() = (span, n - width);
+        let rows = rows.pad(&pad);
+        let values = if size == 1 {
+            rows.squeeze(Some(-2))
+        } else {
+            let pitch = n + span;
+            rows.flatten(-2)
+                .narrow(-1, span, n + (size - 1) * (pitch - dilation))
+                .unfold(-1, size, 1, pitch - dilation)
+                .sum_axis(-1, false)
+        };
+        values.transpose(axis, -1)
     }
 
     fn pool(&self, k: [usize; 2], stride: [usize; 2], d: [usize; 2]) -> Self {

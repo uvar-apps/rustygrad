@@ -126,6 +126,22 @@ impl View {
             let stride = match &t.0.op {
                 Op::Permute(order) => strides_in[order[i]],
                 Op::Flip(_) => strides_in[i],
+                Op::Unfold {
+                    axis,
+                    step,
+                    dilation,
+                } => {
+                    if t.shape()[i] <= 1 {
+                        continue;
+                    }
+                    if i == *axis {
+                        strides_in[*axis] * step
+                    } else if i == src.ndim() {
+                        strides_in[*axis] * dilation
+                    } else {
+                        strides_in[i]
+                    }
+                }
                 Op::Expand => {
                     let Some(j) = i.checked_sub(t.ndim() - src.ndim()) else {
                         continue;
@@ -596,7 +612,12 @@ impl Kernel {
                 return self.emit(&src[0], index, ctx);
             }
             Op::Pad(_) if src[0].numel() == 0 => Instr::Const(t.dtype().cast(Scalar::Int(0))),
-            Op::Expand | Op::Permute(_) | Op::Shrink(_) | Op::Pad(_) | Op::Flip(_) => {
+            Op::Expand
+            | Op::Permute(_)
+            | Op::Shrink(_)
+            | Op::Pad(_)
+            | Op::Flip(_)
+            | Op::Unfold { .. } => {
                 let mapping = View::new(t, index);
                 if mapping.offset == 0
                     && matches!(

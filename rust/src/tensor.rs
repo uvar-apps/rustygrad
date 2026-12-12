@@ -74,6 +74,11 @@ pub(crate) enum Op {
     Reshape,
     Permute(Vec<usize>),
     Expand,
+    Unfold {
+        axis: usize,
+        step: usize,
+        dilation: usize,
+    },
     Pad(Vec<(usize, usize)>),
     Shrink(Vec<(usize, usize)>),
     Unary(Unary),

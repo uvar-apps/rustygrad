@@ -518,3 +518,36 @@ fn jit_memory_plan_protects_shared_host_storage() -> Result<()> {
     assert_eq!(out[1].to_vec()?, [5., 7., 9.]);
     Ok(())
 }
+
+#[test]
+fn strided_window_values_and_overlapping_gradients() -> Result<()> {
+    for device in devices() {
+        for (length, size, step, dilation) in
+            [(11usize, 3, 2, 2), (8, 1, 3, 1), (7, 4, 1, 1), (7, 3, 4, 3)]
+        {
+            let count = (length - (size - 1) * dilation).div_ceil(step);
+            let x = Tensor::arange(2 * length * 3)
+                .float()
+                .reshape([2, length, 3])
+                .to(device);
+            let y = x.unfold(1, size, step, dilation);
+            let mut dx = vec![0.; x.numel()];
+            let mut expected = Vec::new();
+            for b in 0..2 {
+                for i in 0..count {
+                    for j in 0..3 {
+                        for k in 0..size {
+                            let idx = (b * length + i * step + k * dilation) * 3 + j;
+                            expected.push(idx as f32);
+                            dx[idx] += idx as f32 * 2.;
+                        }
+                    }
+                }
+            }
+            let [grad] = y.square().sum().gradient([&x]);
+            assert_eq!(y.to_vec()?, expected);
+            assert_eq!(grad.to_vec()?, dx);
+        }
+    }
+    Ok(())
+}

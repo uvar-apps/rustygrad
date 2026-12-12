@@ -114,6 +114,11 @@ impl Tensor {
                 }
                 return;
             }
+            Op::Unfold {
+                axis,
+                step,
+                dilation,
+            } => g.fold_gradient(*axis, x.shape()[*axis], *step, *dilation),
             Op::Flip(axes) => g.apply(Op::Flip(axes.clone()), g.shape().to_vec()),
             Op::Cast => g.cast(x.dtype()),
             Op::FromShards(axis) => {
