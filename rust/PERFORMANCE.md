@@ -15,26 +15,28 @@ The [Python driver](bench.py) uses the local tinygrad checkout and builds the [R
 
 The driver checks shapes, FP32 output dtype and every output value, including all four widths of the symbolic case after timing. It allows a relative error of 1e-5 plus the per-workload absolute tolerances in the driver to accommodate floating-point reduction order. The speed check is optional and fails if any selected Rust median exceeds Python's. Use positional case names to run a subset.
 
-Hardware was a GeForce RTX 2070 Max-Q with 8,192 MiB, compute capability 7.5, NVIDIA driver 615.71.09 and CUDA 13.3.73 on CachyOS. The tests used Rust 1.98.1, Python 3.13.14, the Rust implementation at `ea1f7625e` and the unchanged Python tinygrad tree at `ed46a0d7e`. GPU clocks were dynamic. The driver ran Python first for each case. The two repeat settings came from separate runs, so clock changes and thermal conditions can affect the numbers.
+<!-- --8<-- [start:cuda-results] -->
+
+Hardware was a GeForce RTX 2070 Max-Q with 8,192 MiB, compute capability 7.5, NVIDIA driver 615.71.09 and CUDA 13.3.73 on CachyOS. The tests used Rust 1.98.1, Python 3.13.14, the Rust implementation at `c96d0fb4a` and the unchanged Python tinygrad tree at `ed46a0d7e`. GPU clocks were dynamic. The driver ran Python first for each case. The two repeat settings came from separate runs, so clock changes and thermal conditions can affect the numbers.
 
 ## Direct comparison
 
-Times are microseconds per replay. Speedup and maximum absolute error refer to the ten-replay run. The final two columns time one call followed by synchronization.
+Times are median microseconds per replay over 21 samples. The ×10 columns time ten calls per synchronization. The ×1 columns time one call per synchronization. Maximum absolute error comes from the ten-replay run.
 
-| Case | Python ×10 | Rust ×10 | Speedup | Max abs error | Python ×1 | Rust ×1 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `half256` | 167.71 | 15.41 | 10.88× | 0 | 189.56 | 11.97 |
-| `half1024` | 438.71 | 165.33 | 2.65× | 0 | 397.33 | 113.01 |
-| `half_t` | 295.40 | 147.16 | 2.01× | 0 | 394.92 | 120.84 |
-| `float` | 2613.81 | 847.84 | 3.08× | 0 | 3175.38 | 640.21 |
-| `affine` | 174.35 | 38.37 | 4.54× | 0 | 199.36 | 42.21 |
-| `rows` | 145.04 | 11.88 | 12.21× | 1.38e-05 | 173.23 | 15.85 |
-| `sum` | 148.89 | 12.27 | 12.13× | 0.000214 | 168.58 | 15.96 |
-| `softmax` | 162.51 | 26.98 | 6.02× | 4.66e-10 | 239.18 | 30.97 |
-| `conv` | 197.38 | 42.50 | 4.64× | 0 | 242.19 | 46.74 |
-| `classifier` | 319.83 | 133.63 | 2.39× | 1.49e-08 | 427.02 | 106.50 |
-| `weight_grad` | 614.46 | 200.15 | 3.07× | 0 | 607.81 | 204.91 |
-| `symbolic` | 207.90 | 5.58 | 37.25× | 0.0115 | 227.24 | 9.90 |
+| Case | Python ×10 | Rust ×10 | Speedup ×10 | Max abs error | Python ×1 | Rust ×1 | Speedup ×1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `half256` | 167.71 | 15.41 | 10.88× | 0 | 189.56 | 11.97 | 15.83× |
+| `half1024` | 438.71 | 165.33 | 2.65× | 0 | 397.33 | 113.01 | 3.52× |
+| `half_t` | 295.40 | 147.16 | 2.01× | 0 | 394.92 | 120.84 | 3.27× |
+| `float` | 2613.81 | 847.84 | 3.08× | 0 | 3175.38 | 640.21 | 4.96× |
+| `affine` | 174.35 | 38.37 | 4.54× | 0 | 199.36 | 42.21 | 4.72× |
+| `rows` | 145.04 | 11.88 | 12.21× | 1.38e-05 | 173.23 | 15.85 | 10.93× |
+| `sum` | 148.89 | 12.27 | 12.13× | 0.000214 | 168.58 | 15.96 | 10.56× |
+| `softmax` | 162.51 | 26.98 | 6.02× | 4.66e-10 | 239.18 | 30.97 | 7.72× |
+| `conv` | 197.38 | 42.50 | 4.64× | 0 | 242.19 | 46.74 | 5.18× |
+| `classifier` | 319.83 | 133.63 | 2.39× | 1.49e-08 | 427.02 | 106.50 | 4.01× |
+| `weight_grad` | 614.46 | 200.15 | 3.07× | 0 | 607.81 | 204.91 | 2.97× |
+| `symbolic` | 207.90 | 5.58 | 37.25× | 0.0115 | 227.24 | 9.90 | 22.96× |
 
 - `half256` and `half1024` multiply square FP16 matrices with FP32 accumulation. `half_t` multiplies a 512 × 1024 matrix by the transpose of 1536 × 1024 FP16 weights. `float` multiplies square 1024 × 1024 FP32 matrices.
 - `affine`, `rows`, `sum` and `softmax` use 1024 × 1024 FP32 inputs. The operations are ReLU of 1.5x + y, last-axis sum, total sum and last-axis softmax.
@@ -44,6 +46,8 @@ Times are microseconds per replay. Speedup and maximum absolute error refer to t
 - `symbolic` adds one to a prefix of each row in a 64 × 4096 FP32 buffer and sums each prefix. The width cycles through 17, 257, 1024 and 4096. Both benchmarks prepare the four bound values before timing. Rust resolves expressions, plans storage and launches on every call. The maximum absolute difference of 0.0115 occurred in a sum of roughly 4096 terms and passed the relative tolerance.
 
 Short workloads are particularly sensitive to dispatch overhead and clock changes. For example, an earlier run at `4e7ee086f` measured 199.13 µs for Python and 13.06 µs for Rust on `half256`, a 15.25× ratio. The table reports the final run. The replay ratios include host overhead and should not be extrapolated to raw GPU throughput.
+
+<!-- --8<-- [end:cuda-results] -->
 
 ## Before and after the earlier compiler changes
 

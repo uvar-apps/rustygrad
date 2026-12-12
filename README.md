@@ -21,7 +21,7 @@ tinygrad: For something between [PyTorch](https://github.com/pytorch/pytorch) an
 
 ---
 
-**Rust port in progress** · [Build and run rustygrad](rust/README.md) on CPU, CUDA, OpenCL or WebGPU. See the [tested workloads](rust/VALIDATION.md) and [remaining compatibility gaps](rust/COMPATIBILITY.md).
+**Rust port in progress** · [Build and run rustygrad](rust/README.md) on CPU, CUDA, OpenCL or WebGPU. See the [CUDA benchmarks](rust/PERFORMANCE.md), [symbolic execution guide](rust/SYMBOLIC.md), [validation results](rust/VALIDATION.md) and [remaining compatibility gaps](rust/COMPATIBILITY.md).
 
 tinygrad is an end-to-end deep learning stack:
 

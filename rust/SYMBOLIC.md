@@ -4,6 +4,8 @@ For a fixed graph whose sizes change, use `DynamicJit`. Its capture closure runs
 
 ## Example
 
+<!-- --8<-- [start:dynamic-example] -->
+
 The following graph returns row means and the gradient of their sum. It accepts any width from 1 through 4096.
 
 ```rust
@@ -28,6 +30,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 ```
+
+<!-- --8<-- [end:dynamic-example] -->
 
 Build with Cargo feature `cuda`. The [integration tests](tests/symbolic.rs) also show slice offsets that vary independently of the input shape, multi-input matrix products, convolution, attention and prebound replay.
 

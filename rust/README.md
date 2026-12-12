@@ -39,7 +39,7 @@ On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and e
 
 ## Compare performance with Python tinygrad
 
-Run the [paired benchmark](bench.py) at the repository root with NumPy installed and the GPU otherwise idle. It builds a release executable, checks the full output of each workload against this Python checkout and compares warm TinyJit replay times. Use `--check-speed` to fail the command if any Rust median exceeds Python. See [performance results and methodology](PERFORMANCE.md) for shapes, precision, baseline and limitations.
+Run the [paired benchmark](bench.py) at the repository root with NumPy installed and the GPU otherwise idle. It builds a release executable, checks the full output of each workload against this Python checkout and compares warm replay times. The changing-width benchmark uses Rust `DynamicJit` and Python `TinyJit`. Fixed-shape cases use `TinyJit` in both languages. Use `--check-speed` to fail the command if any Rust median exceeds Python. See [performance results and methodology](PERFORMANCE.md) for shapes, precision, baseline and limitations.
 
 ```sh
 DEV=CUDA python -m rust.bench --check-speed
