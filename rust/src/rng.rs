@@ -55,3 +55,89 @@ impl Generator {
         self.rand(shape) * (high - low) + low
     }
 }
+
+impl Generator {
+    pub fn manual_seed(&mut self, seed: u32) {
+        *self = Self::new(seed);
+    }
+    pub fn rand_like(&mut self, t: &Tensor) -> Tensor {
+        self.rand(t.shape()).to(t.device()).cast(t.dtype())
+    }
+    pub fn randn(&mut self, shape: impl AsRef<[usize]>) -> Tensor {
+        let shape = [&[2usize][..], shape.as_ref()].concat();
+        let src = self.rand(shape);
+        (src.select(0, 0) * std::f32::consts::TAU).cos()
+            * ((1. - src.select(0, 1)).log() * (-2.)).sqrt()
+    }
+    pub fn randn_like(&mut self, t: &Tensor) -> Tensor {
+        self.randn(t.shape()).to(t.device()).cast(t.dtype())
+    }
+    pub fn normal(&mut self, shape: impl AsRef<[usize]>, mean: f32, std: f32) -> Tensor {
+        self.randn(shape) * std + mean
+    }
+    pub fn randint(&mut self, shape: impl AsRef<[usize]>, low: i32, high: i32) -> Tensor {
+        assert!(low < high);
+        let x = (self.rand(shape) * (high as i64 - low as i64) as f32).int();
+        &x + x.constant(crate::dtype::Scalar::Int(low as i128))
+    }
+    pub fn randperm(&mut self, n: usize) -> Tensor {
+        self.rand([n]).argsort(0, false)
+    }
+    pub fn scaled_uniform(&mut self, shape: impl AsRef<[usize]>) -> Tensor {
+        let bound = (numel(shape.as_ref()) as f32).sqrt().recip();
+        self.uniform(shape, -bound, bound)
+    }
+    pub fn glorot_uniform(&mut self, shape: impl AsRef<[usize]>) -> Tensor {
+        let s = shape.as_ref();
+        let bound = (6. / (s[0] + numel(&s[1..])) as f32).sqrt();
+        self.uniform(s, -bound, bound)
+    }
+    pub fn kaiming_uniform(&mut self, shape: impl AsRef<[usize]>, a: f32) -> Tensor {
+        let bound = (6. / (1. + a * a) / numel(&shape.as_ref()[1..]) as f32).sqrt();
+        self.uniform(shape, -bound, bound)
+    }
+    pub fn kaiming_normal(&mut self, shape: impl AsRef<[usize]>, a: f32) -> Tensor {
+        let std = (2. / (1. + a * a) / numel(&shape.as_ref()[1..]) as f32).sqrt();
+        self.normal(shape, 0., std)
+    }
+}
+
+impl Tensor {
+    pub fn dropout(&self, p: f32, training: bool, rng: &mut Generator) -> Self {
+        assert!((0.0..=1.0).contains(&p));
+        if !training || p == 0. {
+            return self.clone();
+        }
+        if p == 1. {
+            return self.zeros_like();
+        }
+        let u = rng.rand(self.shape()).to(self.device());
+        u.greater_equal(&u.scalar(p))
+            .where_cond(self, &self.scalar(0.))
+            / (1. - p)
+    }
+    pub fn multinomial(&self, samples: usize, replacement: bool, rng: &mut Generator) -> Self {
+        assert!((1..=2).contains(&self.ndim()) && samples > 0);
+        let w = if self.ndim() == 1 {
+            self.unsqueeze(0)
+        } else {
+            self.clone()
+        };
+        assert!(replacement || samples <= w.size(1));
+        let idx = if replacement || samples == 1 {
+            let cw = w.cumsum(1).float();
+            let cdf = &cw / cw.select(1, -1).unsqueeze(1);
+            let u = rng.rand([samples, w.size(0), 1]).to(self.device());
+            u.greater_equal(&cdf).sum_axis(2, false).t()
+        } else {
+            (rng.rand(w.shape()).to(self.device()).log2() / w)
+                .topk(samples, 1, true)
+                .1
+        };
+        if self.ndim() == 1 {
+            idx.squeeze(Some(0))
+        } else {
+            idx
+        }
+    }
+}

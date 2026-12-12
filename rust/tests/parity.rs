@@ -111,6 +111,105 @@ fn compare(device: Device) -> Result<()> {
         opt.step(hidden.parameters().chain(output.parameters()), &grads)?;
         check(&format!("weight{i}"), &hidden.weight)?;
     }
+    use rustygrad::{
+        Attention, Reduction,
+        nn::{Embedding, GroupNorm, InstanceNorm, LSTMCell, LayerNorm, LayerNorm2d, RMSNorm},
+    };
+    let mut rng = Generator::new(11);
+    let t = rng.randn([2, 4, 3, 2]).to(device);
+    check("normal", &t)?;
+    check("group", &GroupNorm::new(2, 4, true, device).forward(&t))?;
+    check("instance", &InstanceNorm::new(4, true, device).forward(&t))?;
+    check("layer", &LayerNorm::new([3, 2], true, device).forward(&t))?;
+    check("layer2d", &LayerNorm2d::new(4, true, device).forward(&t))?;
+    check("rms", &RMSNorm::new(2, true, device).forward(&t))?;
+    check("var", &t.var(&[0, 2], true, 1))?;
+    check("logsumexp", &t.logsumexp(-1, false))?;
+    check("gelu", &t.gelu())?;
+    check("softplus", &t.softplus(1.))?;
+    check("mish", &t.mish())?;
+    check("erf", &t.erf())?;
+    check("silu", &t.silu())?;
+    check("normalize", &t.normalize(2., 1, 1e-12))?;
+    check("selu", &t.selu())?;
+    check("logcumsumexp", &t.logcumsumexp(-1))?;
+    check("cumsum", &t.cumsum(1))?;
+    check("topk", &t.topk(2, 1, true).0)?;
+    check("flip", &t.flip(&[1, 2]))?;
+
+    rng.manual_seed(21);
+    let emb = Embedding::new(7, 5, device, &mut rng);
+    let inp = emb.forward(&Tensor::from_slice(&[2i32, 3, 2, 0, 4, 2], [2, 3]).to(device));
+    check("embedding", &inp)?;
+    check(
+        "embedding_grad",
+        &inp.square().sum().gradient([&emb.weight])[0],
+    )?;
+    let cell = LSTMCell::new(5, 4, true, device, &mut rng);
+    let (h, c) = cell.forward(&inp.select(1, 0), None);
+    let (h, c) = cell.forward(&inp.select(1, 1), Some((&h, &c)));
+    check("hidden", &h)?;
+    check("cell", &c)?;
+    check("lstm_grad", &h.sum().gradient([&cell.weight_ih])[0])?;
+
+    rng.manual_seed(22);
+    let q = rng.rand([2, 4, 3, 5]).to(device);
+    let k = rng.rand([2, 2, 3, 5]).to(device);
+    let v = rng.rand([2, 2, 3, 4]).to(device);
+    let a = q.scaled_dot_product_attention(
+        &k,
+        &v,
+        Attention {
+            causal: true,
+            enable_gqa: true,
+            ..Default::default()
+        },
+    );
+    check("attention", &a)?;
+    check("dquery", &a.square().sum().gradient([&q])[0])?;
+    let logits = rng.rand([3, 4]).to(device);
+    let labels = Tensor::from_slice(&[0i32, 3, 1], [3]).to(device);
+    check(
+        "sparse",
+        &logits.sparse_cross_entropy(&labels, 1, 0.1, Reduction::Mean),
+    )?;
+    check(
+        "nll",
+        &logits
+            .log_softmax(-1)
+            .nll_loss(&labels, None, None, Reduction::Mean),
+    )?;
+    check(
+        "bce",
+        &logits.binary_crossentropy_logits(&logits, None, Reduction::Mean),
+    )?;
+    rng.manual_seed(19);
+    let x = rng.rand([2, 4, 3, 5]).to(device);
+    let w = rng.rand([4, 3, 2, 3]).to(device);
+    let deconv = x.conv_transpose2d(
+        &w,
+        None,
+        Conv2dOptions {
+            groups: 2,
+            stride: [2, 2],
+            padding: [1, 2],
+            dilation: [1, 2],
+        },
+        [1, 0],
+    );
+    check("deconv", &deconv)?;
+    check("deconv_grad", &deconv.sum().gradient([&x])[0])?;
+    check(
+        "interpolate",
+        &x.interpolate(&[5, 3], rustygrad::Interpolation::Linear, false),
+    )?;
+    check(
+        "nearest_exact",
+        &x.interpolate(&[4, 7], rustygrad::Interpolation::NearestExact, false),
+    )?;
+    let (pool, ids) = x.max_pool2d_with_indices([2, 2], [1, 2]);
+    check("pool_ids", &ids)?;
+    check("unpool", &pool.max_unpool2d(&ids, [3, 5]))?;
     assert!(lines.next().is_none());
     Ok(())
 }

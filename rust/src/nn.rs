@@ -1,6 +1,8 @@
 //! Layers and optimizers. Parameters are ordinary tensors replaced at each step.
 pub mod datasets;
+mod layers;
 use crate::{Device, Generator, Gradients, Result, Tensor};
+pub use layers::*;
 
 pub struct Linear {
     pub weight: Tensor,
@@ -125,42 +127,72 @@ impl Adam {
     }
 }
 
-pub struct Conv2d {
+/// Convolution layers store weights as OI... for ordinary convolution and
+/// IO... for transposed convolution, with the second axis split by group.
+pub struct Convolution<const D: usize, const TRANSPOSE: bool> {
     pub weight: Tensor,
     pub bias: Option<Tensor>,
-    pub options: crate::Conv2dOptions,
+    pub options: crate::ConvOptions<D>,
+    pub output_padding: [usize; D],
 }
 
-impl Conv2d {
+pub type Conv1d = Convolution<1, false>;
+pub type Conv2d = Convolution<2, false>;
+pub type ConvTranspose1d = Convolution<1, true>;
+pub type ConvTranspose2d = Convolution<2, true>;
+
+impl<const D: usize, const TRANSPOSE: bool> Convolution<D, TRANSPOSE> {
     pub fn new(
         input: usize,
         output: usize,
-        kernel: [usize; 2],
-        options: crate::Conv2dOptions,
+        kernel: [usize; D],
+        options: crate::ConvOptions<D>,
         bias: bool,
         device: Device,
         rng: &mut Generator,
     ) -> Self {
-        let [kh, kw] = kernel;
+        assert!(matches!(D, 1 | 2));
         assert!(
             options.groups > 0
                 && input.is_multiple_of(options.groups)
                 && output.is_multiple_of(options.groups)
         );
-        let bound = (crate::tensor::numel(&[input, kh, kw]) as f32)
+        let bound = (crate::tensor::numel(&[input, crate::tensor::numel(&kernel)]) as f32)
             .sqrt()
             .recip();
+        let dims = if TRANSPOSE {
+            [input, output / options.groups]
+        } else {
+            [output, input / options.groups]
+        };
+        let shape = [&dims[..], &kernel].concat();
         Self {
-            weight: rng
-                .uniform([output, input / options.groups, kh, kw], -bound, bound)
-                .to(device),
+            weight: rng.uniform(shape, -bound, bound).to(device),
             bias: bias.then(|| rng.uniform([output], -bound, bound).to(device)),
             options,
+            output_padding: [0; D],
         }
     }
 
     pub fn forward(&self, x: &Tensor) -> Tensor {
-        x.conv2d(&self.weight, self.bias.as_ref(), self.options)
+        let expand = |v: [usize; D], fill| if D == 1 { [fill, v[0]] } else { [v[0], v[1]] };
+        let opts = crate::Conv2dOptions {
+            stride: expand(self.options.stride, 1),
+            padding: expand(self.options.padding, 0),
+            dilation: expand(self.options.dilation, 1),
+            groups: self.options.groups,
+        };
+        let (x, w) = if D == 1 {
+            (x.unsqueeze(2), self.weight.unsqueeze(2))
+        } else {
+            (x.clone(), self.weight.clone())
+        };
+        let out = if TRANSPOSE {
+            x.conv_transpose2d(&w, self.bias.as_ref(), opts, expand(self.output_padding, 0))
+        } else {
+            x.conv2d(&w, self.bias.as_ref(), opts)
+        };
+        if D == 1 { out.squeeze(Some(2)) } else { out }
     }
 
     pub fn parameters(&mut self) -> impl Iterator<Item = &mut Tensor> {

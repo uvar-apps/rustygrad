@@ -299,3 +299,33 @@ fn jit_replays_with_replaced_buffers_and_fixed_weights() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn grouped_conv1d_transpose_is_adjoint() -> Result<()> {
+    use rustygrad::{
+        Conv1dOptions, Generator,
+        nn::{Conv1d, ConvTranspose1d},
+    };
+    for device in devices() {
+        let opts = Conv1dOptions {
+            groups: 2,
+            stride: [2],
+            dilation: [2],
+            padding: [1],
+        };
+        let mut rng = Generator::new(13);
+        let conv = Conv1d::new(4, 6, [3], opts, false, device, &mut rng);
+        let mut trans = ConvTranspose1d::new(6, 4, [3], opts, false, device, &mut rng);
+        trans.weight = conv.weight.clone();
+        trans.output_padding = [1];
+        let x = rng.rand([2, 4, 10]).to(device);
+        let y = rng.rand([2, 6, 4]).to(device);
+        let [dx] = (conv.forward(&x) * &y).sum().gradient([&x]);
+        let transpose = trans.forward(&y);
+        assert_eq!(transpose.shape(), x.shape());
+        for (u, v) in dx.to_vec()?.iter().zip(transpose.to_vec()?) {
+            assert!((u - v).abs() < 1e-5);
+        }
+    }
+    Ok(())
+}

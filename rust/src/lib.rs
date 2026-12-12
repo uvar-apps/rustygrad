@@ -22,9 +22,11 @@ pub mod nn;
 mod ops;
 mod rng;
 mod tensor;
+mod training;
+pub use training::{Attention, Reduction};
 
 pub use autograd::Gradients;
-pub use conv::Conv2dOptions;
+pub use conv::{Conv1dOptions, Conv2dOptions, ConvOptions, Interpolation};
 pub use dtype::{DType, Element};
 pub use indexing::ScatterReduce;
 pub use jit::TinyJit;

@@ -710,25 +710,23 @@ impl Tensor {
         &m - m.exp().sum_axis(axis, true).log()
     }
 
-    /// Mean cross entropy of logits with a class-probability target.
     pub fn cross_entropy(&self, target: &Self) -> Self {
-        assert_eq!(
-            self.shape(),
-            target.shape(),
-            "target shape must match logits"
-        );
-        -(self.log_softmax(-1) * target).sum_axis(-1, false).mean()
+        self.cross_entropy_with(target, 0., crate::Reduction::Mean)
     }
 
     pub fn sparse_categorical_crossentropy(&self, labels: &[usize]) -> Self {
         let (&classes, batch) = self.shape().split_last().expect("missing class axis");
-        assert_eq!(labels.len(), numel(batch), "one label per example");
-        let mut target = vec![0.; self.numel()];
-        for (i, &label) in labels.iter().enumerate() {
-            assert!(label < classes, "class index out of range");
-            target[i * classes + label] = 1.;
-        }
-        self.cross_entropy(&Self::from_vec(target, self.shape()).to(self.device()))
+        assert!(
+            labels.iter().all(|&l| l < classes),
+            "class index out of range"
+        );
+        let ids: Vec<_> = labels.iter().map(|&l| i32::try_from(l).unwrap()).collect();
+        self.sparse_cross_entropy(
+            &Self::from_slice(&ids, batch).to(self.device()),
+            -1,
+            0.,
+            crate::Reduction::Mean,
+        )
     }
 }
 

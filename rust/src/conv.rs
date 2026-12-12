@@ -4,20 +4,23 @@ use crate::Tensor;
 use crate::tensor::{Reduce, axis_index, numel};
 
 #[derive(Clone, Copy, Debug)]
-pub struct Conv2dOptions {
-    pub stride: [usize; 2],
-    pub dilation: [usize; 2],
+pub struct ConvOptions<const D: usize> {
+    pub stride: [usize; D],
+    pub dilation: [usize; D],
     /// Symmetric padding on (height, width).
-    pub padding: [usize; 2],
+    pub padding: [usize; D],
     pub groups: usize,
 }
 
-impl Default for Conv2dOptions {
+pub type Conv2dOptions = ConvOptions<2>;
+pub type Conv1dOptions = ConvOptions<1>;
+
+impl<const D: usize> Default for ConvOptions<D> {
     fn default() -> Self {
         Self {
-            stride: [1; 2],
-            dilation: [1; 2],
-            padding: [0; 2],
+            stride: [1; D],
+            dilation: [1; D],
+            padding: [0; D],
             groups: 1,
         }
     }
@@ -103,5 +106,149 @@ impl Tensor {
             None => result,
             Some(b) => result + b.reshape([1, out, 1, 1]),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interpolation {
+    Linear,
+    Nearest,
+    NearestExact,
+}
+
+impl Tensor {
+    pub fn conv_transpose2d(
+        &self,
+        weight: &Self,
+        bias: Option<&Self>,
+        opts: Conv2dOptions,
+        output_padding: [usize; 2],
+    ) -> Self {
+        let &[n, cin, h, w] = self.shape() else {
+            panic!("expected NCHW")
+        };
+        let &[inputs, cout, kh, kw] = weight.shape() else {
+            panic!("expected IOHW")
+        };
+        let Conv2dOptions {
+            stride: [sh, sw],
+            padding: [ph, pw],
+            dilation: [dh, dw],
+            groups,
+        } = opts;
+        let [oh, ow] = output_padding;
+        assert!(groups > 0 && cin == inputs && cin.is_multiple_of(groups));
+        assert!(
+            [h, w, kh, kw, sh, sw, dh, dw].iter().all(|&v| v > 0),
+            "zero dimension"
+        );
+        assert!(oh < sh.max(dh) && ow < sw.max(dw), "invalid output padding");
+        let kernel = weight
+            .unflatten(0, &[groups, cin / groups])
+            .transpose(1, 2)
+            .flip(&[-2, -1])
+            .reshape([numel(&[groups, cout]), cin / groups, kh, kw]);
+        let mut x = self.clone();
+        if sh != 1 || sw != 1 {
+            let (h2, w2) = (numel(&[h, sh]), numel(&[w, sw]));
+            x = x
+                .reshape([n, cin, h, 1, w, 1])
+                .pad(&[(0, 0), (0, 0), (0, 0), (0, sh - 1), (0, 0), (0, sw - 1)])
+                .reshape([n, cin, h2, w2])
+                .shrink_to(&[n, cin, h2 - (sh - 1), w2 - (sw - 1)]);
+        }
+        let (y, xpad) = (numel(&[kh - 1, dh]), numel(&[kw - 1, dw]));
+        let x = x.pad(&[
+            (0, 0),
+            (0, 0),
+            (y, y.checked_add(oh).unwrap()),
+            (xpad, xpad.checked_add(ow).unwrap()),
+        ]);
+        let x = x.shrink(&[
+            (0, n),
+            (0, cin),
+            (ph, x.size(2).checked_sub(ph).unwrap()),
+            (pw, x.size(3).checked_sub(pw).unwrap()),
+        ]);
+        x.conv2d(
+            &kernel,
+            bias,
+            Conv2dOptions {
+                groups,
+                dilation: [dh, dw],
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn max_pool2d_with_indices(&self, kernel: [usize; 2], stride: [usize; 2]) -> (Self, Self) {
+        let (h, w) = (self.size(-2), self.size(-1));
+        let n = numel(&[h, w]);
+        let values = self.max_pool2d(kernel, stride);
+        let ids = Self::indices(n, self.device())
+            .reshape([h, w])
+            .pool(kernel, stride, [1, 1]);
+        let matches = self
+            .pool(kernel, stride, [1, 1])
+            .equal(&values.unsqueeze(-1).unsqueeze(-1));
+        let index = matches
+            .where_cond(&ids, &ids.constant(crate::dtype::Scalar::Int(n as i128)))
+            .min_axis(-1, false)
+            .min_axis(-1, false);
+        (values, index)
+    }
+
+    pub fn max_unpool2d(&self, indices: &Self, output_size: [usize; 2]) -> Self {
+        assert_eq!(self.shape(), indices.shape());
+        let mut dims = self.shape()[..self.ndim() - 2].to_vec();
+        dims.push(numel(&output_size));
+        let base = self.scalar(0.).expand(&dims);
+        let out = base.scatter_reduce(
+            -1,
+            &indices.flatten(-2),
+            &self.flatten(-2),
+            crate::ScatterReduce::Sum,
+            true,
+        );
+        out.unflatten(-1, &output_size)
+    }
+
+    pub fn interpolate(&self, size: &[usize], mode: Interpolation, align_corners: bool) -> Self {
+        assert!(!size.is_empty() && size.len() <= self.ndim());
+        assert!(mode == Interpolation::Linear || !align_corners);
+        let mut x = self.clone();
+        for (d, &out) in size.iter().rev().enumerate() {
+            let axis = self.ndim() - 1 - d;
+            let input = self.shape()[axis];
+            assert!(input > 0 && out > 0);
+            let mut dims = vec![1; self.ndim()];
+            dims[axis] = out;
+            let mut next = x.shape().to_vec();
+            next[axis] = out;
+            let ids = Self::indices(out, self.device()).float();
+            let expand = |t: &Self| t.reshape(&dims).expand(&next);
+            let get = |id: &Self| x.gather(axis as isize, &expand(&id.int()));
+            x = match mode {
+                Interpolation::Linear => {
+                    let pos = if align_corners {
+                        ids * ((input - 1) as f32 / (out - 1).max(1) as f32)
+                    } else {
+                        ((ids + 0.5) * (input as f32 / out as f32) - 0.5)
+                            .clamp(0., (input - 1) as f32)
+                    };
+                    let low = pos.floor();
+                    get(&low).lerp(&get(&pos.ceil()), &expand(&(pos - low)))
+                }
+                _ => {
+                    let shift = if mode == Interpolation::NearestExact {
+                        0.5
+                    } else {
+                        0.
+                    };
+                    get(&((ids + shift) * (input as f32 / out as f32)))
+                }
+            };
+        }
+        x.cast(self.dtype())
     }
 }
