@@ -1,4 +1,4 @@
-//! Generate text from a local dense GGUF checkpoint.
+//! Generate text from a local GGUF checkpoint.
 use rustygrad::{
     Device, Generator, Result,
     llm::{model::Transformer, tokenizer::SimpleTokenizer},

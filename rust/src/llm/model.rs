@@ -1,6 +1,8 @@
-//! Dense transformer inference. Weights follow the GGUF tensor names in
+//! Dense and mixture-of-experts transformer inference. Weights follow the GGUF tensor names in
 //! tinygrad/llm/model.py. Each call commits its new KV prefix only after all
 //! layers and the final projection have executed successfully.
+mod expert_dot;
+mod moe;
 use super::gguf::{Metadata, gguf_load};
 use crate::{
     Attention, Device, Generator, Result, Tensor,
@@ -9,6 +11,8 @@ use crate::{
         state::{Source, StateDict},
     },
 };
+use moe::FeedForward;
+pub use moe::{ExpertConfig, ExpertGating};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +98,7 @@ pub struct TransformerConfig {
     pub num_blocks: usize,
     pub dim: usize,
     pub hidden_dim: usize,
+    pub experts: Option<ExpertConfig>,
     pub n_heads: usize,
     pub n_kv_heads: usize,
     pub head_dim: usize,
@@ -114,7 +119,7 @@ impl TransformerConfig {
             .get("general.architecture")
             .and_then(Value::as_str)
             .ok_or("missing architecture")?;
-        if !matches!(arch, "llama" | "qwen2" | "qwen3") {
+        if !matches!(arch, "llama" | "qwen2" | "qwen3" | "qwen2moe" | "qwen3moe") {
             return Err(format!("unsupported transformer architecture {arch}").into());
         }
         let field = |key: &str| kv.get(&format!("{arch}.{key}"));
@@ -139,11 +144,46 @@ impl TransformerConfig {
             None | Some("none") => None,
             Some(mode) => return Err(format!("unsupported RoPE scaling {mode}").into()),
         };
-        if integer("expert_count").unwrap_or(0) != 0
-            || integer("attention.value_length").unwrap_or(head_dim) != head_dim
-        {
-            return Err("expected a dense transformer with equal key and value widths".into());
+        if integer("attention.value_length").unwrap_or(head_dim) != head_dim {
+            return Err("expected equal key and value widths".into());
         }
+        let count = integer("expert_count").unwrap_or(0);
+        let hidden_dim = integer("feed_forward_length")
+            .or_else(|| integer("expert_feed_forward_length"))
+            .ok_or("missing feed forward length")?;
+        let experts = if count == 0 {
+            if arch.ends_with("moe") {
+                return Err("missing expert count".into());
+            }
+            None
+        } else {
+            let width = integer("expert_feed_forward_length").unwrap_or(hidden_dim);
+            let default_shared = integer("expert_shared_count")
+                .unwrap_or(0)
+                .checked_mul(width)
+                .ok_or("shared width overflow")?;
+            Some(ExpertConfig {
+                count,
+                width,
+                used: required("expert_used_count")?,
+                shared_width: integer("expert_shared_feed_forward_length")
+                    .unwrap_or(default_shared),
+                dense_blocks: integer("leading_dense_block_count").unwrap_or(0),
+                normalize: field("expert_weights_norm")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(arch == "qwen3moe"),
+                scale: number("expert_weights_scale").unwrap_or(1.),
+                gating: match integer("expert_gating_func").unwrap_or(1) {
+                    1 => ExpertGating::Softmax,
+                    2 => ExpertGating::Sigmoid,
+                    3 => ExpertGating::SoftmaxWeight,
+                    4 => ExpertGating::SqrtSoftplus,
+                    _ => return Err("unknown expert gating function".into()),
+                },
+                groups: integer("expert_group_count").unwrap_or(0),
+                groups_used: integer("expert_group_used_count").unwrap_or(0),
+            })
+        };
         Ok(Self {
             dim,
             n_heads,
@@ -151,7 +191,8 @@ impl TransformerConfig {
             rope_dim,
             yarn,
             num_blocks: required("block_count")?,
-            hidden_dim: required("feed_forward_length")?,
+            hidden_dim,
+            experts,
             n_kv_heads: integer("attention.head_count_kv").unwrap_or(n_heads),
             norm_eps: number("attention.layer_norm_rms_epsilon").ok_or("missing RMS epsilon")?,
             vocab_size: kv
@@ -177,9 +218,7 @@ struct Block {
     q_norm: Option<Tensor>,
     k_norm: Option<Tensor>,
     ffn_norm: Tensor,
-    gate: Linear,
-    up: Linear,
-    down: Linear,
+    ffn: FeedForward,
 }
 struct Kv {
     key: Tensor,
@@ -306,9 +345,7 @@ impl Transformer {
                 q_norm,
                 k_norm,
                 ffn_norm: take(&mut weights, key("ffn_norm.weight"), &[d])?,
-                gate: projection(&mut weights, &key("ffn_gate"), d, h)?,
-                up: projection(&mut weights, &key("ffn_up"), d, h)?,
-                down: projection(&mut weights, &key("ffn_down"), h, d)?,
+                ffn: FeedForward::load(&mut weights, c, i)?,
             });
         }
         let freqs = precompute_freqs_cis(c.rope_dim, c.max_context, c.rope_theta, device, c.yarn)
@@ -420,8 +457,7 @@ impl Transformer {
             cache.push(Kv { key, value });
             x = (x + block.out.forward(&attn)).materialize()?;
             let h = norm(&x, &block.ffn_norm).materialize()?;
-            let activated = (block.gate.forward(&h).silu() * block.up.forward(&h)).materialize()?;
-            x = (x + block.down.forward(&activated)).materialize()?;
+            x = (x + block.ffn.forward(&h)?).materialize()?;
         }
         let mut logits = self
             .output

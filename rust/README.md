@@ -51,7 +51,7 @@ DEV=CPU BS=1 STEPS=1 EVAL=2 cargo run --release --example beautiful_mnist
 
 ## Generate text
 
-[The decoder](src/llm/model.rs) loads dense Llama, Qwen2 and Qwen3 weights from local GGUF files. The [example](examples/llm.rs) takes the model path, a raw prompt, a token limit and a temperature. The default temperature of zero selects the most likely token. The example caps the context at 4,096 tokens. Use a checkpoint small enough for its expanded half-precision weights to fit on the chosen device.
+[The decoder](src/llm/model.rs) loads Llama, Qwen2, Qwen3, Qwen2MoE and Qwen3MoE weights from local GGUF files. The [example](examples/llm.rs) takes the model path, a raw prompt, a token limit and a temperature. The default temperature of zero selects the most likely token. The example caps the context at 4,096 tokens. Use a checkpoint small enough for its expanded half-precision weights to fit on the chosen device.
 
 ```sh
 mkdir -p target/llm

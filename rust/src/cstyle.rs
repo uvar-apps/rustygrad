@@ -80,7 +80,7 @@ fn literal(value: Scalar, dt: DType) -> String {
     }
 }
 
-fn convert(dt: DType, op: &str, expr: String) -> String {
+pub(crate) fn convert(dt: DType, op: &str, expr: String) -> String {
     if let Some(fmt) = dt.compact() {
         format!(
             "{op}({},{},{},{},{},{expr})",
