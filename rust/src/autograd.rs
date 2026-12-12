@@ -178,6 +178,7 @@ impl Tensor {
                 Unary::Exp2 => self * g * std::f32::consts::LN_2,
                 Unary::Log2 => g / (x * std::f32::consts::LN_2),
                 Unary::Sin => x.cos() * g,
+                Unary::Cos => -x.sin() * g,
                 Unary::Sqrt => g / (self * 2.),
             },
             Op::Binary(op) => {

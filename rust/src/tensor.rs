@@ -12,6 +12,7 @@ pub enum Unary {
     Exp2,
     Log2,
     Sin,
+    Cos,
     Sqrt,
     Trunc,
 }
@@ -638,7 +639,7 @@ impl Tensor {
         self.unary(Unary::Sin)
     }
     pub fn cos(&self) -> Self {
-        (std::f32::consts::FRAC_PI_2 - self).sin()
+        self.unary(Unary::Cos)
     }
     pub fn sigmoid(&self) -> Self {
         (1. + (-self).exp()).reciprocal()

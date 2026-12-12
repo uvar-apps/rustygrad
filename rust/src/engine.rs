@@ -846,6 +846,7 @@ fn eval_unary(op: Unary, a: Scalar) -> Scalar {
         Unary::Exp2 => x.exp2(),
         Unary::Log2 => x.log2(),
         Unary::Sin => x.sin(),
+        Unary::Cos => x.cos(),
         Unary::Sqrt => x.sqrt(),
         Unary::Trunc => x.trunc(),
     })

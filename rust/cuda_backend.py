@@ -4,9 +4,10 @@ The original Python frontend, graph scheduler and command encoder use the Rust
 CUDA runtime's contexts, streams, allocator, compilers and function handles.
 """
 import ctypes as ct, functools, os, struct
+from dataclasses import replace
 from pathlib import Path
 from tinygrad.device import Allocator, Buffer, BufferStorage, Compiled, Device, MMIOInterface, host_of, select_renderer
-from tinygrad.helpers import to_name
+from tinygrad.helpers import DEV, to_name
 from tinygrad.renderer import Compiler, CompileError
 from tinygrad.runtime import ops_cuda
 from tinygrad.uop.ops import Ops, UOp, UPat, PatternMatcher
@@ -85,6 +86,11 @@ class NVCCRenderer(ops_cuda.NVCCRenderer):
     self.compiler = RustCompiler(target.arch, 1)
 
 class PTXRenderer(ops_cuda.PTXRenderer):
+  # Use tinygrad's range reduction for sine. PTX has no double-precision
+  # sin, lg2 or ex2 instruction. The frontend decomposes unsupported ops.
+  code_for_op = {op: fn for op, fn in ops_cuda.PTXRenderer.code_for_op.items() if op not in (Ops.SIN, Ops.LOG2, Ops.EXP2)}
+  code_for_op[Ops.SQRT] = lambda d,a,dt,name: f"sqrt.rn.{name} {d}, {a};"
+  code_for_op[Ops.RECIP] = lambda d,a,dt,name: f"rcp.rn.{name} {d}, {a};"
   def __init__(self, target):
     super().__init__(target)
     self.compiler = RustCompiler(target.arch, 2)
@@ -97,7 +103,7 @@ class CUDADevice(Compiled):
     slots = (ct.c_size_t*5)()
     _check(_backend().rg_device(self.ordinal, slots))
     self.context, self.streams, self._count = slots[0], slots[1:3], slots[4]
-    super().__init__(device, CUDAAllocator(self), None, arch=f"sm_{slots[3]}")
+    super().__init__(device, CUDAAllocator(self), None, arch=f"sm_{slots[3]}", props={"rustygrad": "1"})
     handles = Buffer(host_of(), 24, initial_value=struct.pack("QQQ", *slots[:3]))
     fn = _backend().rg_stamp
     stamp = Buffer(host_of(), 8, opaque=BufferStorage(int.from_bytes(bytes(fn), "little"), fn))
@@ -116,6 +122,9 @@ def install():
   if ops_cuda.CUDADevice is CUDADevice: return
   if any(k.split(":")[0] == "CUDA" for k in Device._opened_devices): raise RuntimeError("install the Rust backend before opening CUDA")
   _backend()
+  # The schedule cache includes target properties. Explicit architectures
+  # bypass device discovery, so tag those targets here too.
+  DEV.value = [replace(t, props=",".join(filter(None, (t.props, "rustygrad=1")))) if t.device=="CUDA" and t.arch else t for t in DEV.value]
   ops_cuda.CUDADevice = CUDADevice
   Device.get_class.cache_clear()
   select_renderer.cache_clear()

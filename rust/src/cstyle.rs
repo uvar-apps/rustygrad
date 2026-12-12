@@ -44,6 +44,7 @@ typedef long i64;
 #define ldexpf ldexp
 #define sqrtf sqrt
 #define sinf sin
+#define cosf cos
 #define truncf trunc
 #define fmaxf fmax
 #define powf pow
@@ -157,6 +158,7 @@ fn expression(instr: Instr, dt: DType, code: &[(DType, Instr)]) -> String {
             Unary::Exp2 => format!("exp2{suffix}(v{a})"),
             Unary::Log2 => format!("log2{suffix}(v{a})"),
             Unary::Sin => format!("sin{suffix}(v{a})"),
+            Unary::Cos => format!("cos{suffix}(v{a})"),
             Unary::Sqrt => format!("sqrt{suffix}(v{a})"),
             Unary::Trunc if dt.is_float() => format!("trunc{suffix}(v{a})"),
             Unary::Trunc => format!("v{a}"),

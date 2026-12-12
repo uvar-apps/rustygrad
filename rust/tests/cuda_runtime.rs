@@ -521,3 +521,40 @@ fn ptx_integer_edges() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn large_angle_math_and_gradients() -> Result<()> {
+    let angles = [0f32, 10., 100., 157., 1000., 1e4, 1e5, 1e6, -1e6, 1e16];
+    for dev in [Device::Cuda, "CUDA:PTX".parse::<Target>()?.device()] {
+        let x = Tensor::from_slice(&angles, [angles.len()]).to(dev);
+        let [ds] = x.sin().sum().gradient([&x]);
+        let [dc] = x.cos().sum().gradient([&x]);
+        let [dt] = x.tan().sum().gradient([&x]);
+        for (tensor, expected) in [
+            (x.sin(), angles.map(f32::sin)),
+            (x.cos(), angles.map(f32::cos)),
+            (x.tan(), angles.map(f32::tan)),
+            (ds, angles.map(f32::cos)),
+            (dc, angles.map(|a| -a.sin())),
+            (dt, angles.map(|a| 1. / a.cos().powi(2))),
+        ] {
+            for (value, reference) in tensor.to_vec()?.into_iter().zip(expected) {
+                assert!(
+                    (value - reference).abs() < 2e-6 * (1. + reference.abs()),
+                    "{dev:?} {value} vs {reference}"
+                );
+            }
+        }
+        let x = Tensor::from_slice(&[0.125f64, 2., 1024., 1e-55], [4]).to(dev);
+        for (y, reference) in x
+            .log2()
+            .exp2()
+            .to_vec_as::<f64>()?
+            .iter()
+            .zip(x.to_vec_as::<f64>()?)
+        {
+            assert!((y - reference).abs() <= 2e-14 * reference.abs());
+        }
+    }
+    Ok(())
+}

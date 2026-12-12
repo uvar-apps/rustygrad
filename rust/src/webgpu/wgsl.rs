@@ -336,6 +336,7 @@ pub(super) fn render(k: &Kernel, inputs: usize) -> Result<(String, bool)> {
                         Unary::Exp2 => format!("exp2(v{a})"),
                         Unary::Log2 => format!("log2(v{a})"),
                         Unary::Sin => format!("sin(v{a})"),
+                        Unary::Cos => format!("cos(v{a})"),
                         Unary::Sqrt => format!("sqrt(v{a})"),
                         Unary::Trunc => format!("trunc(v{a})"),
                     };

@@ -256,7 +256,9 @@ fn expression(k: &Kernel, i: usize) -> Option<String> {
                 Unary::Trunc => format!("mov.b{b}"),
                 Unary::Exp2 if t == "f32" => "ex2.approx.f32".into(),
                 Unary::Log2 if t == "f32" => "lg2.approx.f32".into(),
-                Unary::Sin if t == "f32" => "sin.approx.f32".into(),
+                // PTX approximate trig loses accuracy for large inputs.
+                // Use CUDA C for libdevice argument reduction in both precisions.
+                Unary::Sin | Unary::Cos => return None,
                 _ => return None,
             };
             format!("{inst} {v},%v{a};")
