@@ -28,7 +28,8 @@ tensor = {n for n in dir(Tensor) if not n.startswith('_') and (callable(getattr(
 rust = methods('Tensor') | methods('Generator')
 # Rust Clone shares storage and history, unlike Tensor.clone.
 rust -= {'clone'}
-aliases = {'clone':'clone_to','T':'t', 'eq':'equal', 'where':'where_cond', 'mod':'modulo', 'tolist':'to_vec', 'data':'to_bytes', 'manual_seed':'manual_seed'}
+aliases = {'clone':'clone_to','T':'t', 'eq':'equal', 'where':'where_cond', 'mod':'modulo',
+           'tolist':'to_vec', 'data':'to_bytes', 'manual_seed':'manual_seed'}
 rust |= {k for k,v in aliases.items() if v in rust}
 layers = rust_items('nn')
 runtimes = {p.stem[4:] for p in (root/'tinygrad/runtime').glob('ops_*.py')}
@@ -36,7 +37,8 @@ devices = set(re.findall(r'id="variant\.([a-zA-Z0-9_]+)"',(docs/'enum.Device.htm
 lines = ["# Port inventory", "", "Regenerate from the repository root with `python -m rust.inventory`.",
          "", "This inventory compares public names with rustdoc, including Rust operators, generator methods and a few explicit name mappings. "
          "A related name can have different arguments, defaults, numerical behavior or supported modes. "
-         "These counts do not measure feature completeness. See [the comparison tests](tests/parity.rs) for actual numerical checks.",
+         "These counts do not measure feature completeness. See [compatibility and gaps](COMPATIBILITY.md) and "
+         "[the comparison tests](tests/parity.rs) for actual numerical checks.",
          "", "This report covers the surfaces listed below. It excludes Python special methods, internal IR and rewrite rules, "
          "compiler optimizations, device internals, graph scheduling, distributed execution, the visualizer, model code and examples.", ""]
 lines += report("Tensor", tensor, rust)

@@ -2,7 +2,7 @@
 
 Regenerate from the repository root with `python -m rust.inventory`.
 
-This inventory compares public names with rustdoc, including Rust operators, generator methods and a few explicit name mappings. A related name can have different arguments, defaults, numerical behavior or supported modes. These counts do not measure feature completeness. See [the comparison tests](tests/parity.rs) for actual numerical checks.
+This inventory compares public names with rustdoc, including Rust operators, generator methods and a few explicit name mappings. A related name can have different arguments, defaults, numerical behavior or supported modes. These counts do not measure feature completeness. See [compatibility and gaps](COMPATIBILITY.md) and [the comparison tests](tests/parity.rs) for actual numerical checks.
 
 This report covers the surfaces listed below. It excludes Python special methods, internal IR and rewrite rules, compiler optimizations, device internals, graph scheduling, distributed execution, the visualizer, model code and examples.
 

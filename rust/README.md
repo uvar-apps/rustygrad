@@ -1,21 +1,32 @@
 # rustygrad
 
-This is a native Rust port of training and inference components in this tinygrad checkout. Run the commands below from the repository root. The CPU backend has no runtime dependencies. The optional CUDA backend uses `cudarc` for driver and NVRTC bindings, with Rust generating the kernels. Python is only needed to run the live comparisons.
+The native Rust crate in this checkout supports lazy tensor computation, gradients, training and inference. It runs independently of Python. **The repository port is incomplete.** See [compatibility and gaps](COMPATIBILITY.md) for the limits of each subsystem and [the generated inventory](COVERAGE.md) for public name comparisons.
+
+Run commands from the repository root. The default CPU backend interprets tensor operations in Rust. Optional Cargo features enable native compilation and hardware backends.
+
+| Feature | What it enables | Host requirements |
+| --- | --- | --- |
+| `cuda` | NVRTC compilation and CUDA driver execution on device zero | CUDA toolkit with `nvcc` on PATH, NVRTC, NVIDIA driver |
+| `opencl` | OpenCL C compilation and execution on the first GPU | OpenCL loader and GPU driver with fp64 support for compact float conversion |
+| `clang` | Parallel native CPU kernels when `RUSTYGRAD_CPU=clang` | Clang on PATH and a host that supports shared libraries |
+| `hevc` | Annex B video decoding to NV12 with FFmpeg | FFmpeg development libraries, pkg-config and libclang. CUDA decoding also needs CUVID support in FFmpeg and the NVIDIA driver |
 
 ## Start with XOR
 
-Use a current stable Rust toolchain with the 2024 edition. The first command trains a two-layer network on CPU. The second uses the first visible NVIDIA GPU and requires `nvcc` on PATH at build time and the CUDA driver and NVRTC libraries at runtime.
+Use a current stable Rust toolchain with the 2024 edition. These commands train the same two-layer network on each backend.
 
 ```sh
 cargo run --release --example xor
 DEV=CUDA cargo run --release --features cuda --example xor
+DEV=CL cargo run --release --features opencl --example xor
+RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 ```
 
 Set `DEBUG=4` to print CUDA C when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. An explicit CUDA request fails if the backend is unavailable.
 
 ## Train on MNIST
 
-The [Rust example](examples/beautiful_mnist.rs) follows [beautiful_mnist.py](../examples/beautiful_mnist.py) with four convolutions, two batch normalization and pooling stages, and a linear classifier. It uses Adam, a fixed seed of 42, and scales pixels to [0, 1]. It samples on the host and uploads one batch at a time. Training uses lazy graphs, and evaluation replays a captured graph for complete batches.
+The [Rust example](examples/beautiful_mnist.rs) follows [beautiful_mnist.py](../examples/beautiful_mnist.py) with four convolutions, two batch normalization and pooling stages, and a linear classifier. It uses Adam, a fixed seed of 42, and scales pixels to [0, 1]. It samples on the host and uploads one batch at a time. Training uses lazy graphs, and evaluation caches a compiled graph per batch shape, including the final partial batch.
 
 The example reads uncompressed IDX files from `target/mnist` or a directory passed after `--`. These files are ignored by Git. To populate an empty cache with the same dataset used by tinygrad, run the following in Bash.
 
@@ -54,21 +65,28 @@ fn main() -> Result<()> {
 | --- | --- |
 | [tensor.rs](src/tensor.rs), [conv.rs](src/conv.rs) | Construct immutable graphs. Express matrix products, sliding windows, grouped convolution and pooling through views, arithmetic and reductions. |
 | [autograd.rs](src/autograd.rs) | Build a reverse graph, accumulating shared paths and summing broadcast gradients back to each input shape. |
-| [engine.rs](src/engine.rs), [cuda.rs](src/cuda.rs) | Fuse a reduction with its input expressions, lower views to indices, interpret on CPU or generate CUDA C and cache compiled functions. |
-| [jit.rs](src/jit.rs) | Capture a pure closure once. Replay on new buffers with the same shapes and devices. Weights captured by the closure stay fixed. Pass changing weights as inputs. |
-| [rng.rs](src/rng.rs), [nn.rs](src/nn.rs) | Generate a seeded Threefry stream, build layers and update parameters with SGD or Adam. |
+| [engine.rs](src/engine.rs), [cstyle.rs](src/cstyle.rs) | Lower graph operations to scalar instructions. Interpret the instructions or emit C for Clang, CUDA or OpenCL. |
+| [jit.rs](src/jit.rs), [symbolic.rs](src/symbolic.rs) | Export, compile and replay pure computations. Keep changing weights in the input list. A closure captures other weights once per specialization. |
+| [multi.rs](src/multi.rs) | Partition or replicate a tensor across devices and combine local reductions. |
+| [nn](src/nn.rs), [optimizers](src/nn/optim.rs) | Build layers and update parameters. Use an optimizer's `capture` method for compiled training with reusable moment buffers. |
+| [state](src/nn/state.rs), [GGUF](src/llm/gguf.rs) | Read checkpoints and keep packed weights on disk until transfer. |
 
-Cloning a tensor shares its graph. `realize()` caches storage while preserving differentiation. `materialize()` starts a fresh leaf sharing that storage. `backward()` returns a separate gradient map for each scalar loss. Use `backward_with()` for an explicit seed. Optimizers replace the parameters you pass by mutable reference. Drop the gradient map after each step.
+Cloning a Rust handle shares its graph. Use `clone_to(device)` for an independent allocation. `realize()` caches storage while preserving differentiation. `materialize()` starts a fresh leaf. `backward()` returns a separate gradient map for each scalar loss. Use `backward_with()` for an explicit seed. Optimizers replace the handles passed by mutable reference. Preserve their order between steps.
 
-This port supports concrete shapes, boolean masks, CPU and one CUDA device. [DType](src/dtype.rs) covers all 17 concrete scalar storage formats, including both 16-bit and all four 8-bit floats. Use `Tensor::from_slice` and `to_vec_as::<T>()` for typed data, `to_vec()` for float32 conversion and `to_bytes()` to preserve the stored bits. Shape errors panic and execution errors return `Result`. Weak scalar types, general indexing, symbolic shapes, other devices, multi-GPU execution, kernel search, and the broader Python model and operator libraries remain to be ported.
+[DType](src/dtype.rs) covers all 17 concrete scalar storage formats. Use `Tensor::from_slice` and `to_vec_as::<T>()` for typed data, `to_vec()` for float32 conversion and `to_bytes()` to preserve storage bits. Shape errors generally panic. Execution and file errors return `Result`.
 
 ## Verify
 
+The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies and PyTorch before running the live comparisons. The all-features command also requires both GPU APIs, FFmpeg with libx265 and the development tools listed above.
+
 ```sh
 cargo test -- --test-threads=12
-cargo test --features cuda -- --include-ignored --test-threads=12
+cargo test --features cuda -- --test-threads=12
+cargo test --all-features -- --include-ignored --test-threads=12
+RUSTYGRAD_CPU=clang cargo test --features clang -- --include-ignored --test-threads=12
 cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
+python -m rust.inventory
 ```
 
-The second command includes opt-in tests that invoke `python` from PATH and compare Rust results with [the Python reference](tests/reference.py) on the corresponding device. They check seeded random values exactly and compare shapes, forward values, gradients and Adam updates with float32 tolerances. For the CPU comparison alone, use `cargo test --test parity -- --ignored --test-threads=12`.
+The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/reference.py) on the corresponding device. They compare shapes, seeded values, forward outputs, gradients and optimizer updates. For CPU comparisons alone use `cargo test --test parity -- --ignored --test-threads=12`. [GGUF tests](tests/gguf.rs) compare all 22 quantization formats against the Python CPU implementation. The IQ lookup data is checked in. Regenerate it with `python -m rust.ggml_tables` if the upstream constants change.
