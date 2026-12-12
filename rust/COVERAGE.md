@@ -68,12 +68,12 @@ None
 
 ## Runtime modules
 
-Found related Rust names for 5 of 16 Python entries.
+Found related Rust names for 6 of 16 Python entries.
 
 ### Unmatched
 
-`amd`, `cl`, `dsp`, `hip`, `metal`, `nv`, `nvme`, `python`, `qcom`, `rdma`, `webgpu`
+`amd`, `dsp`, `hip`, `metal`, `nv`, `nvme`, `python`, `qcom`, `rdma`, `webgpu`
 
 ### Related names
 
-`cpu`, `cuda`, `disk`, `npy`, `null`
+`cl`, `cpu`, `cuda`, `disk`, `npy`, `null`

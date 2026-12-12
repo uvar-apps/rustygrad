@@ -5,6 +5,8 @@ fn devices() -> Vec<Device> {
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "opencl")]
+        Device::Cl,
     ]
 }
 

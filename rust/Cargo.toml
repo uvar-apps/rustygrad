@@ -8,6 +8,7 @@ publish = false
 
 [features]
 cuda = ["dep:cudarc"]
+opencl = ["dep:opencl3"]
 
 [dependencies]
 cudarc = { version = "0.19.10", optional = true, default-features = false, features = [
@@ -17,6 +18,7 @@ flate2 = "1.1.11"
 keccak = "0.2.3"
 ndarray = "0.17.2"
 ndarray-npy = { version = "0.11.0", default-features = false }
+opencl3 = { version = "0.12.4", optional = true }
 serde_json = "1.0.157"
 tar = "0.4.46"
 tempfile = "3.27.0"

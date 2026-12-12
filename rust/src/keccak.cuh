@@ -1,18 +1,18 @@
 // Keccak-f[1600], one independent message per thread.
-using word = unsigned long long;
-__device__ word rol(word v, int n) { return n ? ((v << n) | (v >> (64-n))) : v; }
-__device__ __constant__ word rc[24] = {
+typedef u64 word;
+DEVICE word rol(word v, int n) { return n ? ((v << n) | (v >> (64-n))) : v; }
+CONSTANT word rc[24] = {
   1,0x8082,0x800000000000808aULL,0x8000000080008000ULL,0x808b,0x80000001,
   0x8000000080008081ULL,0x8000000000008009ULL,0x8a,0x88,0x80008009,0x8000000a,
   0x8000808b,0x800000000000008bULL,0x8000000000008089ULL,0x8000000000008003ULL,
   0x8000000000008002ULL,0x8000000000000080ULL,0x800a,0x800000008000000aULL,
   0x8000000080008081ULL,0x8000000000008080ULL,0x80000001,0x8000000080008008ULL
 };
-extern "C" __global__ void run(unsigned char *out, const unsigned char *input) {
-  const word row = (word)blockIdx.x * blockDim.x + threadIdx.x;
+KERNEL void run(GLOBAL unsigned char *out, GLOBAL const unsigned char *input) {
+  const word row = (word)BLOCK * BLOCK_SIZE + LANE;
   if (row >= ROWS) return;
   const int shift[25] = {0,1,62,28,27,36,44,6,55,20,3,10,43,25,39,41,45,15,21,8,18,2,61,56,14};
-  word a[25] = {};
+  word a[25] = {0};
   #pragma unroll 1
   for (word off = 0; off <= WIDTH; off += RATE) {
     #pragma unroll 1

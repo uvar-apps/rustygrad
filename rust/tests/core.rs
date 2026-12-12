@@ -59,6 +59,8 @@ fn devices() -> impl Iterator<Item = Device> {
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "opencl")]
+        Device::Cl,
     ]
     .into_iter()
 }

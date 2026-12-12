@@ -4,9 +4,9 @@ use crate::{DType, Result, Tensor};
 /// Implement a CPU operation and, optionally, its CUDA counterpart.
 ///
 /// # Safety
-/// When returning a CUDA program, validate the supplied input and output
+/// When returning a CUDA or OpenCL program, validate the supplied input and output
 /// shapes and dtypes. The program must expose an extern "C" global function
-/// named run, taking the output pointer followed by each input pointer. For
+/// named run (an OpenCL kernel for OpenCL), taking the output pointer followed by each input pointer. For
 /// a 1D launch rounded up to whole blocks it must guard excess threads, read
 /// only in-bounds input bytes and initialize all output bytes without races.
 /// It must never retain pointers or mutate the input buffers.
@@ -14,6 +14,9 @@ pub unsafe trait CustomKernel: std::fmt::Debug {
     fn cpu(&self, inputs: &[&[u8]], output: &mut [u8]) -> Result<()>;
     fn cuda(&self, _inputs: &[Tensor], _output: &Tensor) -> Result<(String, usize)> {
         Err("custom kernel has no CUDA implementation".into())
+    }
+    fn opencl(&self, _inputs: &[Tensor], _output: &Tensor) -> Result<(String, usize)> {
+        Err("custom kernel has no OpenCL implementation".into())
     }
     fn backward(&self, inputs: &[Tensor], _gradient: &Tensor) -> Vec<Option<Tensor>> {
         vec![None; inputs.len()]
@@ -67,7 +70,18 @@ unsafe impl CustomKernel for Sponge {
         Ok(())
     }
 
+    #[cfg(feature = "cuda")]
     fn cuda(&self, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
+        self.source(crate::cstyle::CUDA, inputs, output)
+    }
+    #[cfg(feature = "opencl")]
+    fn opencl(&self, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
+        self.source(crate::cstyle::OPENCL, inputs, output)
+    }
+}
+#[cfg(any(feature = "cuda", feature = "opencl"))]
+impl Sponge {
+    fn source(&self, header: &str, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
         assert_eq!(inputs.len(), 1);
         assert_eq!(Some(inputs[0].nbytes()), self.rows.checked_mul(self.width));
         assert_eq!(Some(output.nbytes()), self.rows.checked_mul(self.digest));
@@ -75,7 +89,10 @@ unsafe impl CustomKernel for Sponge {
             "#define ROWS {}ULL\n#define WIDTH {}ULL\n#define RATE {}\n#define DOMAIN {}\n#define DIGEST {}\n",
             self.rows, self.width, self.rate, self.domain, self.digest
         );
-        Ok((defs + include_str!("keccak.cuh"), self.rows))
+        Ok((
+            header.to_owned() + &defs + include_str!("keccak.cuh"),
+            self.rows,
+        ))
     }
 }
 

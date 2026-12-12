@@ -1,0 +1,282 @@
+//! Shared CUDA and OpenCL C expression and reduction renderer.
+use crate::{
+    DType, Tensor,
+    dtype::Scalar,
+    engine::{Instr, Kernel},
+    tensor::{Binary, Unary},
+};
+use std::fmt::Write;
+pub(crate) const THREADS: u32 = 256;
+#[cfg(feature = "cuda")]
+pub(crate) const CUDA: &str = r#"
+typedef unsigned long long u64;
+typedef long long i64;
+#define KERNEL extern "C" __global__
+#define DEVICE __device__
+#define GLOBAL
+#define CONSTANT __device__ __constant__
+#define LOCAL __shared__
+#define SYNC() __syncthreads()
+#define LANE threadIdx.x
+#define BLOCK blockIdx.x
+#define BLOCK_SIZE blockDim.x
+"#;
+#[cfg(feature = "opencl")]
+pub(crate) const OPENCL: &str = r#"
+#pragma OPENCL EXTENSION cl_khr_fp64 : enable
+typedef ulong u64;
+typedef long i64;
+#define KERNEL __kernel
+#define DEVICE inline
+#define GLOBAL __global
+#define CONSTANT __constant
+#define LOCAL __local
+#define SYNC() barrier(CLK_LOCAL_MEM_FENCE)
+#define LANE get_local_id(0)
+#define BLOCK get_group_id(0)
+#define BLOCK_SIZE get_local_size(0)
+#define __uint_as_float(x) as_float((uint)(x))
+#define __longlong_as_double(x) as_double((ulong)(x))
+#define __double_as_longlong(x) as_long((double)(x))
+#define __double2uint_rn convert_uint_rte
+#define exp2f exp2
+#define log2f log2
+#define ldexpf ldexp
+#define sqrtf sqrt
+#define sinf sin
+#define truncf trunc
+#define fmaxf fmax
+#define powf pow
+"#;
+fn storage_type(dt: DType) -> &'static str {
+    use DType::*;
+    match dt {
+        Bool | U8 | Fp8E4M3 | Fp8E5M2 | Fp8E4M3Fnuz | Fp8E5M2Fnuz => "unsigned char",
+        I8 => "signed char",
+        I16 => "short",
+        U16 | F16 | BF16 => "unsigned short",
+        I32 => "int",
+        U32 => "unsigned int",
+        I64 => "i64",
+        U64 => "u64",
+        F32 => "float",
+        F64 => "double",
+    }
+}
+
+fn value_type(dt: DType) -> &'static str {
+    match dt {
+        DType::Bool => "bool",
+        t if t.compact().is_some() => "float",
+        _ => storage_type(dt),
+    }
+}
+
+fn literal(value: Scalar, dt: DType) -> String {
+    match value {
+        Scalar::Int(i) => format!("({}){}ULL", value_type(dt), i as u64),
+        Scalar::Float(x) if dt == DType::F64 => format!("__longlong_as_double({}ULL)", x.to_bits()),
+        Scalar::Float(x) => format!("__uint_as_float({}U)", (x as f32).to_bits()),
+    }
+}
+
+fn convert(dt: DType, op: &str, expr: String) -> String {
+    if let Some(fmt) = dt.compact() {
+        format!(
+            "{op}({},{},{},{},{},{expr})",
+            fmt.mantissa, fmt.bias, fmt.sign, fmt.inf, fmt.fnuz
+        )
+    } else {
+        expr
+    }
+}
+
+fn round(dt: DType, expr: String) -> String {
+    convert(dt, "unpack", convert(dt, "pack", expr))
+}
+
+fn binary(op: Binary, dt: DType, a: &str, b: &str) -> String {
+    use Binary::*;
+    let suffix = if dt == DType::F64 { "" } else { "f" };
+    match op {
+        Add if dt == DType::Bool => format!("{a} || {b}"),
+        Mul if dt == DType::Bool => format!("{a} && {b}"),
+        Add | Mul if dt.is_int() => {
+            let operator = if matches!(op, Add) { "+" } else { "*" };
+            format!("(u64){a} {operator} (u64){b}")
+        }
+        Add => format!("{a} + {b}"),
+        Mul => format!("{a} * {b}"),
+        Max if dt.is_float() => format!("fmax{suffix}({a}, {b})"),
+        Max => format!("{a} > {b} ? {a} : {b}"),
+        Less => format!("{a} < {b}"),
+        Equal => format!("{a} == {b}"),
+        And => format!("{a} & {b}"),
+        Or => format!("{a} | {b}"),
+        Xor => format!("{a} ^ {b}"),
+        Shl => format!("(u64){b} < 64 ? (u64){a} << {b} : 0"),
+        Shr if dt.is_unsigned() => format!("{b} >= 64 ? 0ULL : ((u64){a} >> {b})"),
+        Shr => format!("{b} < 0 ? {a} : ({b} >= 64 ? ((i64){a} >> 63) : ({a} >> {b}))"),
+        TruncDiv if !dt.is_unsigned() => {
+            format!("{b} == 0 ? 0 : ({b} == -1 ? 0ULL - (u64){a} : {a} / {b})")
+        }
+        TruncMod if !dt.is_unsigned() => format!("{b} == 0 ? {a} : ({b} == -1 ? 0 : {a} % {b})"),
+        TruncDiv => format!("{b} == 0 ? 0 : ({a} / {b})"),
+        TruncMod => format!("{b} == 0 ? {a} : ({a} % {b})"),
+        Threefry => format!("threefry({a}, {b})"),
+        Pow if dt.is_int() && !dt.is_unsigned() => {
+            format!("{b}<0 ? ({a}==1 ? 1 : ({a}==-1 ? 1-2*({b}&1) : 0)) : intpow({a}, {b})")
+        }
+        Pow if dt.is_int() => format!("intpow({a}, {b})"),
+        Pow => format!("pow{suffix}({a}, {b})"),
+    }
+}
+
+fn expression(instr: Instr, dt: DType, code: &[(DType, Instr)]) -> String {
+    let suffix = if dt == DType::F64 { "" } else { "f" };
+    let expr = match instr {
+        Instr::Load(slot, i) => return convert(dt, "unpack", format!("in{slot}[i{i}]")),
+        Instr::Const(c) => return literal(c, dt),
+        Instr::Index(i) => return format!("i{i}"),
+        Instr::Cast(a) if code[a].0.is_float() && dt.is_int() => {
+            let low = literal(dt.min_value(), dt);
+            let high = literal(
+                Scalar::Int(dt.int_min() + (1i128 << (8 * dt.itemsize())) - 1),
+                dt,
+            );
+            let ty = value_type(dt);
+            format!(
+                "isnan(v{a}) ? 0 : (isinf(v{a}) ? (v{a}<0 ? {low} : {high}) : ({ty})(v{a} < 0 ? (u64)(i64)v{a} : (u64)v{a}))"
+            )
+        }
+        Instr::Cast(a) => format!("v{a}"),
+        Instr::Unary(op, a) => match op {
+            Unary::Neg if dt.is_int() => format!("0ULL - (u64)v{a}"),
+            Unary::Neg => format!("-v{a}"),
+            Unary::Recip => format!("1.0f / v{a}"),
+            Unary::Exp2 => format!("exp2{suffix}(v{a})"),
+            Unary::Log2 => format!("log2{suffix}(v{a})"),
+            Unary::Sin => format!("sin{suffix}(v{a})"),
+            Unary::Sqrt => format!("sqrt{suffix}(v{a})"),
+            Unary::Trunc if dt.is_float() => format!("trunc{suffix}(v{a})"),
+            Unary::Trunc => format!("v{a}"),
+        },
+        Instr::Binary(op, a, b) => binary(op, dt, &format!("v{a}"), &format!("v{b}")),
+        Instr::Where(c, a, b) => return format!("v{c} ? v{a} : v{b}"),
+        Instr::Mask(idx, a) => return format!("valid{idx} ? v{a} : 0"),
+    };
+    round(dt, expr)
+}
+
+pub(crate) fn render(kernel: &Kernel, parallel: bool, inputs: &[Tensor], header: &str) -> String {
+    let dt = kernel.dtype;
+    let ty = value_type(dt);
+    let mut src = header.to_owned();
+    if kernel
+        .code
+        .iter()
+        .any(|(_, i)| matches!(i, Instr::Binary(Binary::Threefry | Binary::Pow, ..)))
+    {
+        src.push_str(include_str!("integer.cuh"));
+    }
+    if kernel.code.iter().any(|(dt, _)| dt.compact().is_some()) || dt.compact().is_some() {
+        src.push_str(include_str!("compact.cuh"));
+    }
+    write!(src, "KERNEL void run(GLOBAL {} *out", storage_type(dt)).unwrap();
+    for (i, input) in inputs.iter().enumerate() {
+        write!(src, ", GLOBAL const {} *in{i}", storage_type(input.dtype())).unwrap();
+    }
+    src.push_str(") {\n  typedef u64 idx;\n  const idx tid = LANE;\n");
+    if parallel {
+        src.push_str("  const idx gid = BLOCK;\n");
+    } else {
+        src.push_str("  const idx gid = (idx)BLOCK * BLOCK_SIZE + tid;\n");
+        writeln!(src, "  if (gid >= {}ULL) return;", kernel.size).unwrap();
+    }
+    let init = kernel.reduce.map_or(Scalar::Int(0), |op| op.identity(dt));
+    writeln!(src, "  {ty} acc = {};", literal(init, dt)).unwrap();
+    if kernel.count != 0 {
+        let (start, step) = if parallel {
+            ("tid", "BLOCK_SIZE")
+        } else {
+            ("0", "1")
+        };
+        if kernel.count > 1 {
+            src.push_str("  #pragma unroll 1\n");
+        }
+        writeln!(
+            src,
+            "  for (idx r = {start}; r < {}ULL; r += {step}) {{",
+            kernel.count
+        )
+        .unwrap();
+        writeln!(src, "    const idx i0 = r * {}ULL + gid;", kernel.size).unwrap();
+        for (j, view) in kernel.views.iter().enumerate() {
+            let id = j + 1;
+            let mut index = format!("{}ULL", view.offset);
+            let mut checks = vec![];
+            for axis in &view.axes {
+                let coord = format!(
+                    "(i{} / {}ULL % {}ULL)",
+                    view.parent, axis.divisor, axis.extent
+                );
+                let coord = if let Some((lo, hi)) = axis.valid {
+                    checks.push(format!("{coord} >= {lo}ULL && {coord} < {hi}ULL"));
+                    format!("({coord} - {lo}ULL)")
+                } else {
+                    coord
+                };
+                let coord = if axis.reverse {
+                    format!("({}ULL - {coord})", axis.extent - 1)
+                } else {
+                    coord
+                };
+                write!(index, " + {coord} * {}ULL", axis.stride).unwrap();
+            }
+            if !checks.is_empty() {
+                writeln!(src, "    const bool valid{id} = {};", checks.join(" && ")).unwrap();
+                // A padded coordinate must never issue an out-of-bounds load.
+                index = format!("valid{id} ? {index} : 0");
+            }
+            writeln!(src, "    const idx i{id} = {index};").unwrap();
+        }
+        for (j, &(dtype, op)) in kernel.code.iter().enumerate() {
+            writeln!(
+                src,
+                "    const {} v{j} = {};",
+                value_type(dtype),
+                expression(op, dtype, &kernel.code)
+            )
+            .unwrap();
+        }
+        let last = format!("v{}", kernel.code.len() - 1);
+        let value = match kernel.reduce {
+            Some(op) => round(dt, binary(op.binary(), dt, "acc", &last)),
+            None => last,
+        };
+        writeln!(src, "    acc = {value};\n  }}").unwrap();
+    }
+    if parallel {
+        let op = kernel.reduce.unwrap();
+        writeln!(src, "  LOCAL {ty} tmp[{THREADS}];").unwrap();
+        src.push_str(
+            "  tmp[tid] = acc;\n  for (idx s = BLOCK_SIZE / 2; s > 0; s /= 2) {\n    SYNC();\n",
+        );
+        writeln!(
+            src,
+            "    if (tid < s) tmp[tid] = {};",
+            round(dt, binary(op.binary(), dt, "tmp[tid]", "tmp[tid+s]"))
+        )
+        .unwrap();
+        writeln!(
+            src,
+            "  }}\n  if (tid == 0) out[gid] = {};",
+            convert(dt, "pack", "tmp[0]".into())
+        )
+        .unwrap();
+    } else {
+        writeln!(src, "  out[gid] = {};", convert(dt, "pack", "acc".into())).unwrap();
+    }
+    src.push_str("}\n");
+    src
+}

@@ -16,6 +16,8 @@ fn model_state() -> Result<()> {
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "opencl")]
+        Device::Cl,
     ];
     for device in devices {
         let mut rng = Generator::new(11);

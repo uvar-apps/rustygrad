@@ -10,6 +10,8 @@ pub(crate) enum Buffer {
     Cpu(Rc<Vec<u8>>),
     Disk(crate::storage::Disk),
     Null,
+    #[cfg(feature = "opencl")]
+    Cl(crate::opencl::Allocation),
     #[cfg(feature = "cuda")]
     Cuda(cudarc::driver::CudaSlice<u8>),
 }
@@ -20,6 +22,8 @@ impl Buffer {
             Self::Cpu(data) => Ok(data.as_ref().clone()),
             Self::Disk(d) => d.read(),
             Self::Null => Err("NULL has no readable storage".into()),
+            #[cfg(feature = "opencl")]
+            Self::Cl(data) => data.read(),
             #[cfg(feature = "cuda")]
             Self::Cuda(data) => Ok(data.stream().clone_dtoh(data)?),
         }
@@ -33,6 +37,11 @@ impl Buffer {
             },
             Device::Disk => Ok(Self::Disk(crate::storage::Disk::temporary(&self.read()?)?)),
             Device::Null => Ok(Self::Null),
+            #[cfg(feature = "opencl")]
+            Device::Cl => Ok(Self::Cl(match self {
+                Self::Cpu(data) => crate::opencl::Allocation::upload(data)?,
+                _ => crate::opencl::Allocation::upload(&self.read()?)?,
+            })),
             #[cfg(feature = "cuda")]
             Device::Cuda => Ok(Self::Cuda(match self {
                 Self::Cpu(data) => crate::cuda::upload(data)?,
@@ -228,6 +237,8 @@ pub(crate) enum Program {
     DiskRange(usize, usize),
     Null,
     Custom(Rc<dyn crate::CustomKernel>, usize),
+    #[cfg(feature = "opencl")]
+    Cl(crate::opencl::Program),
     #[cfg(feature = "cuda")]
     Cuda(crate::cuda::Program),
 }
@@ -272,6 +283,16 @@ impl Plan {
                     Device::Null => Program::Null,
                     Device::Disk => unreachable!(),
                     Device::Cpu | Device::Npy => Program::Custom(kernel.clone(), t.nbytes()),
+                    #[cfg(feature = "opencl")]
+                    Device::Cl => {
+                        let (src, threads) = kernel.opencl(&t.0.src, &t)?;
+                        Program::Cl(crate::opencl::Program::compile(
+                            src,
+                            threads,
+                            128,
+                            t.nbytes(),
+                        )?)
+                    }
                     #[cfg(feature = "cuda")]
                     Device::Cuda => {
                         let (src, threads) = kernel.cuda(&t.0.src, &t)?;
@@ -283,6 +304,8 @@ impl Plan {
                 Device::Null => Program::Null,
                 Device::Disk => unreachable!(),
                 Device::Cpu | Device::Npy => Program::Cpu(kernel),
+                #[cfg(feature = "opencl")]
+                Device::Cl => Program::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
                 #[cfg(feature = "cuda")]
                 Device::Cuda => Program::Cuda(crate::cuda::Program::new(&kernel, &_inputs)?),
             },
@@ -319,6 +342,8 @@ impl Program {
                 kernel.cpu(&bytes, &mut output)?;
                 Buffer::Cpu(Rc::new(output))
             }
+            #[cfg(feature = "opencl")]
+            Self::Cl(program) => Buffer::Cl(program.run(inputs)?),
             #[cfg(feature = "cuda")]
             Self::Cuda(program) => Buffer::Cuda(program.run(inputs)?),
         }))

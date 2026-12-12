@@ -1,7 +1,6 @@
 // Shared conversion for binary16, bfloat16 and the four tinygrad fp8 formats.
 // M is the fraction width, S the sign bit, and I the first reserved exponent code.
-template<int M, int B, unsigned S, unsigned I, bool FNUZ>
-__device__ float unpack(unsigned bits) {
+DEVICE float unpack(int M,int B,unsigned S,unsigned I,bool FNUZ,unsigned bits) {
   unsigned mag = bits & (S-1);
   if ((FNUZ && bits == S) || mag > I || (I == 127 && mag == 127))
     return __uint_as_float(0x7fc00000U);
@@ -12,8 +11,7 @@ __device__ float unpack(unsigned bits) {
   return bits & S ? -v : v;
 }
 
-template<int M, int B, unsigned S, unsigned I, bool FNUZ>
-__device__ unsigned pack(double x) {
+DEVICE unsigned pack(int M,int B,unsigned S,unsigned I,bool FNUZ,double x) {
   unsigned sign = signbit(x) ? S : 0;
   if (!isfinite(x)) return FNUZ ? S : (sign | (isnan(x) ? S-1 : I));
   x = fabs(x);

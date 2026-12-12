@@ -11,10 +11,14 @@
 
 mod autograd;
 mod conv;
+#[cfg(any(feature = "cuda", feature = "opencl"))]
+mod cstyle;
 #[cfg(feature = "cuda")]
 mod cuda;
 mod custom;
 mod dtype;
+#[cfg(feature = "opencl")]
+mod opencl;
 pub use custom::{CustomKernel, Keccak};
 mod engine;
 mod formula;
@@ -49,6 +53,8 @@ pub enum Device {
     Disk,
     Npy,
     Null,
+    #[cfg(feature = "opencl")]
+    Cl,
     #[cfg(feature = "cuda")]
     Cuda,
 }
@@ -59,11 +65,16 @@ impl Device {
         match std::env::var("DEV") {
             Err(std::env::VarError::NotPresent) => Ok(Self::Cpu),
             Ok(name) if name == "CPU" => Ok(Self::Cpu),
+            #[cfg(feature = "opencl")]
+            Ok(name) if name == "CL" => Ok(Self::Cl),
             Ok(name) if name == "NULL" => Ok(Self::Null),
             Ok(name) if name == "NPY" => Ok(Self::Npy),
             #[cfg(feature = "cuda")]
             Ok(name) if name == "CUDA" => Ok(Self::Cuda),
-            _ => Err("use DEV=CPU, NPY, NULL, or CUDA with --features cuda".into()),
+            _ => Err(
+                "use DEV=CPU, NPY, NULL, CL with --features opencl, or CUDA with --features cuda"
+                    .into(),
+            ),
         }
     }
 }

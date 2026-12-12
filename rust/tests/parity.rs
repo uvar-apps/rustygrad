@@ -10,7 +10,15 @@ fn compare(device: Device) -> Result<()> {
     let reference = Command::new("python")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
         .args(["-m", "rust.tests.reference"])
-        .env("DEV", if device == Device::Cpu { "CPU" } else { "CUDA" })
+        .env(
+            "DEV",
+            match device {
+                Device::Cpu => "CPU",
+                #[cfg(feature = "opencl")]
+                Device::Cl => "CL",
+                _ => "CUDA",
+            },
+        )
         .env("DEBUG", "0")
         .output()?;
     assert!(
@@ -245,4 +253,11 @@ fn python_cpu() -> Result<()> {
 #[ignore = "runs Python tinygrad and Rust on CUDA"]
 fn python_cuda() -> Result<()> {
     compare(Device::Cuda)
+}
+
+#[cfg(feature = "opencl")]
+#[test]
+#[ignore = "runs Python tinygrad and Rust on OpenCL"]
+fn python_opencl() -> Result<()> {
+    compare(Device::Cl)
 }
