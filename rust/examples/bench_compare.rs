@@ -10,21 +10,38 @@ fn measure<const N: usize>(
     dest: &Path,
 ) -> Result<()> {
     let jit = TinyJit::capture(args, |inputs| Ok([f(inputs)]))?;
-    let mut out = jit.run(args)?;
-    for _ in 1..10 {
-        out = jit.run(args)?;
+    replay(|_| jit.run(args), samples, repeats, 1, dest)
+}
+
+fn replay(
+    mut run: impl FnMut(usize) -> Result<[Tensor; 1]>,
+    samples: usize,
+    repeats: usize,
+    variants: usize,
+    dest: &Path,
+) -> Result<()> {
+    let mut out = run(0)?;
+    for i in 1..10 {
+        out = run(i)?;
     }
     Device::Cuda.synchronize()?;
     let mut times = Vec::new();
-    for _ in 0..samples {
+    for sample in 0..samples {
         let start = Instant::now();
-        for _ in 0..repeats {
-            out = jit.run(args)?;
+        for i in 0..repeats {
+            out = run(10 + sample * repeats + i)?;
         }
         Device::Cuda.synchronize()?;
         times.push(start.elapsed().as_secs_f64() * 1e6 / repeats as f64);
     }
-    out[0].write_npy::<f32>(dest)?;
+    if variants == 1 {
+        out[0].write_npy::<f32>(dest)?;
+    } else {
+        let results = (0..variants)
+            .map(|i| run(i).map(|[t]| t))
+            .collect::<Result<Vec<_>>>()?;
+        Tensor::stack(&results.iter().collect::<Vec<_>>(), 0).write_npy::<f32>(dest)?;
+    }
     println!("{}", serde_json::to_string(&times)?);
     Ok(())
 }
@@ -47,6 +64,35 @@ fn main() -> Result<()> {
         .materialize()
     };
     let a = load(0)?;
+    if name == "symbolic" {
+        use rustygrad::{
+            Binary, Bindings, DynamicJit, InputSpec, Scalar, SymbolicTensor, Variable,
+        };
+        let width = Variable::new("width", 1, 4096);
+        let jit = DynamicJit::capture(
+            [InputSpec::new(
+                [64.into(), 4096.into()],
+                DType::F32,
+                Device::Cuda,
+            )],
+            |[x]| {
+                let slice = x.shrink(&[(0.into(), 64.into()), (0.into(), width.dim())]);
+                let one = SymbolicTensor::constant(Scalar::Int(1), DType::F32);
+                [slice.binary(&one, Binary::Add).sum(&[1], false)]
+            },
+        )?;
+        let bindings = [17, 257, 1024, 4096]
+            .into_iter()
+            .map(|n| Bindings::new([width.bind(n)?]))
+            .collect::<Result<Vec<_>>>()?;
+        return replay(
+            |i| jit.run_with([&a], &bindings[i % bindings.len()]),
+            samples,
+            repeats,
+            bindings.len(),
+            &dest,
+        );
+    }
     if !dir.join("1.npy").exists() {
         return measure(
             [&a],

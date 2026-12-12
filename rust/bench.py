@@ -1,8 +1,8 @@
 """Compare warm CUDA TinyJit replay, including dispatch, against this checkout of tinygrad."""
-import argparse, json, os, statistics, subprocess, tempfile, time
+import argparse, itertools, json, os, statistics, subprocess, tempfile, time
 from pathlib import Path
 import numpy as np
-from tinygrad import Device, Tensor, TinyJit, dtypes
+from tinygrad import Device, Tensor, TinyJit, Variable, dtypes
 
 square = (1024, 1024)
 cases = {
@@ -17,6 +17,7 @@ cases = {
   'conv': ('conv', (8, 16, 28, 28), (32, 16, 3, 3)),
   'classifier': ('classifier', (64, 1, 28, 28), (16, 1, 5, 5), (32, 16, 3, 3), (800, 10)),
   'weight_grad': ('weight_grad', (512, 512), (512, 512)),
+  'symbolic': ('symbolic', (64, 4096)),
 }
 ops = {
   'half': lambda x,y: x.matmul(y, dtype=dtypes.float),
@@ -24,6 +25,7 @@ ops = {
   'float': lambda x,y: x.matmul(y, dtype=dtypes.float),
   'affine': lambda x,y: (x*1.5+y).relu(),
   'rows': lambda x: x.sum(-1),
+  'symbolic': lambda x,n: (x[:, :n]+1).sum(-1),
   'sum': lambda x: x.sum(),
   'softmax': lambda x: x.softmax(-1),
   'conv': lambda x,y: x.conv2d(y).relu(),
@@ -35,14 +37,23 @@ def python_times(name, inputs, samples, repeats):
   @TinyJit
   def fn(*args): return ops[name](*args).realize()
   device = Device["CUDA"]
-  for _ in range(10): result = fn(*inputs)
+  if name == "symbolic":
+    bindings = [(*inputs, Variable("width", 1, 4096).bind(w)) for w in (17, 257, 1024, 4096)]
+    calls = itertools.cycle(bindings)
+    for _ in range(10): result = fn(*next(calls))
+  else:
+    for _ in range(10): result = fn(*inputs)
   device.synchronize()
   times = []
   for _ in range(samples):
     start = time.perf_counter_ns()
-    for _ in range(repeats): result = fn(*inputs)
+    if name == "symbolic":
+      for _ in range(repeats): result = fn(*next(calls))
+    else:
+      for _ in range(repeats): result = fn(*inputs)
     device.synchronize()
     times.append((time.perf_counter_ns()-start)/1e3/repeats)
+  if name == "symbolic": return times, np.stack([fn(*args).numpy().copy() for args in bindings])
   return times, result.numpy()
 
 def rust_times(binary, name, tmp, args, reference):
@@ -53,7 +64,7 @@ def rust_times(binary, name, tmp, args, reference):
   # Different tiling and reduction order change low bits of floating point results.
   if result.shape != reference.shape or result.dtype != reference.dtype or result.dtype != np.float32:
     raise ValueError(f"{name} expected {reference.shape} {reference.dtype}, got {result.shape} {result.dtype}")
-  atol = {'sum': 2e-3, 'rows': 3e-5, 'softmax': 1e-8, 'affine': 2e-7, 'classifier': 1e-6, 'weight_grad': 1e-7}.get(name, 1e-4)
+  atol = {'symbolic': 1e-3, 'sum': 2e-3, 'rows': 3e-5, 'softmax': 1e-8, 'affine': 2e-7, 'classifier': 1e-6, 'weight_grad': 1e-7}.get(name, 1e-4)
   np.testing.assert_allclose(result, reference, rtol=1e-5, atol=atol, equal_nan=False)
   return times, float(np.max(np.abs(result-reference)))
 
