@@ -1,4 +1,4 @@
-//! WGPU compute queue and per-thread WGSL pipeline cache.
+//! WGPU compute queue and shared WGSL pipeline cache.
 mod wgsl;
 use crate::{
     Result, Tensor,
@@ -6,9 +6,10 @@ use crate::{
 };
 use pollster::block_on;
 use std::{
-    cell::{OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
+    sync::{LazyLock, Mutex},
+    time::Duration,
 };
 use wgpu::{BufferUsages as Usage, ComputePipeline};
 
@@ -17,15 +18,13 @@ struct Runtime {
     queue: wgpu::Queue,
     adapter: String,
     special: wgpu::Buffer,
-    cache: RefCell<HashMap<String, ComputePipeline>>,
+    cache: Mutex<HashMap<String, ComputePipeline>>,
 }
 
-fn runtime() -> Result<Rc<Runtime>> {
-    thread_local! {static GPU:OnceCell<Rc<Runtime>>=const{OnceCell::new()};}
-    GPU.with(|cell| {
-        if let Some(ctx) = cell.get() {
-            return Ok(ctx.clone());
-        }
+fn runtime() -> Result<&'static Runtime> {
+    // Graphs are thread-local, but a device and its immutable pipelines can
+    // serve all threads without racing multiple adapter initializations.
+    static GPU: LazyLock<Result<Runtime>> = LazyLock::new(|| {
         let instance = wgpu::Instance::default();
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -49,18 +48,15 @@ fn runtime() -> Result<Rc<Runtime>> {
         });
         let bytes = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.].map(f32::to_le_bytes);
         queue.write_buffer(&special, 0, bytes.as_flattened());
-        Ok(cell
-            .get_or_init(|| {
-                Rc::new(Runtime {
-                    device,
-                    queue,
-                    adapter: info.name,
-                    special,
-                    cache: RefCell::default(),
-                })
-            })
-            .clone())
-    })
+        Ok(Runtime {
+            device,
+            queue,
+            adapter: info.name,
+            special,
+            cache: Mutex::default(),
+        })
+    });
+    GPU.as_ref().map_err(|e| e.to_string().into())
 }
 
 pub fn adapter_name() -> Result<String> {
@@ -89,7 +85,7 @@ impl Allocation {
     }
     pub fn upload(bytes: &[u8]) -> Result<Self> {
         let ctx = runtime()?;
-        let out = Self::new(&ctx, bytes.len())?;
+        let out = Self::new(ctx, bytes.len())?;
         if !bytes.is_empty() {
             let full = bytes.len() / 4 * 4;
             if full > 0 {
@@ -116,13 +112,17 @@ impl Allocation {
         });
         let mut cmd = ctx.device.create_command_encoder(&Default::default());
         cmd.copy_buffer_to_buffer(&self.buffer, 0, &staging, 0, self.buffer.size());
-        ctx.queue.submit([cmd.finish()]);
+        let copy = ctx.queue.submit([cmd.finish()]);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         staging.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = tx.send(result);
         });
-        ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
-        rx.recv()??;
+        let timeout = Duration::from_secs(60);
+        ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: copy,
+            timeout: Some(timeout),
+        })?;
+        rx.recv_timeout(timeout)??;
         let data = staging.get_mapped_range(..)?[..self.bytes].to_vec();
         staging.unmap();
         Ok(data)
@@ -164,7 +164,11 @@ impl Program {
         let groups = u32::try_from(threads)?.div_ceil(64);
         let x = groups.min(65535);
         let grid = [x, groups.div_ceil(x)];
-        if let Some(p) = ctx.cache.borrow().get(&src) {
+        let mut cache = ctx
+            .cache
+            .lock()
+            .map_err(|_| "WebGPU pipeline cache poisoned")?;
+        if let Some(p) = cache.get(&src) {
             return Ok(Self {
                 pipeline: Some(p.clone()),
                 special,
@@ -197,7 +201,10 @@ impl Program {
             let details: Vec<_> = info.messages.iter().map(|m| m.message.as_str()).collect();
             return Err(format!("{e}\n{}", details.join("\n")).into());
         }
-        ctx.cache.borrow_mut().insert(src, pipeline.clone());
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(src, pipeline.clone());
         Ok(Self {
             pipeline: Some(pipeline),
             special,
@@ -207,7 +214,7 @@ impl Program {
     }
     pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Allocation> {
         let ctx = runtime()?;
-        let output = Allocation::new(&ctx, self.bytes)?;
+        let output = Allocation::new(ctx, self.bytes)?;
         let Some(pipeline) = &self.pipeline else {
             return Ok(output);
         };

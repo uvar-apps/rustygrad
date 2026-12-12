@@ -78,3 +78,29 @@ fn masked_softmax() -> Result<()> {
     assert_eq!(result, [1., 0., 0., 0.]);
     Ok(())
 }
+
+#[test]
+fn concurrent_readback() -> Result<()> {
+    use std::{sync::Barrier, thread};
+    let start = Barrier::new(8);
+    thread::scope(|scope| {
+        let mut workers = vec![];
+        for worker in 0..8 {
+            let start = &start;
+            workers.push(scope.spawn(move || -> Result<()> {
+                start.wait();
+                for i in 0..16 {
+                    let offset = (worker * 16 + i) as f32;
+                    let x = Tensor::arange(65).to(Device::WebGpu);
+                    let expected: Vec<_> = (0..65).map(|j| j as f32 + offset).collect();
+                    assert_eq!((x + offset).to_vec()?, expected);
+                }
+                Ok(())
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap()?;
+        }
+        Ok(())
+    })
+}
