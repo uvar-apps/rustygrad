@@ -75,6 +75,8 @@ Cloning a Rust handle shares its graph. Use `clone_to(device)` for an independen
 
 [DType](src/dtype.rs) covers all 17 concrete scalar storage formats. Use `Tensor::from_slice` and `to_vec_as::<T>()` for typed data, `to_vec()` for float32 conversion and `to_bytes()` to preserve storage bits. Shape errors generally panic. Execution and file errors return `Result`.
 
+[SimpleTokenizer](src/llm/tokenizer.rs) reads GGUF metadata or a local Hugging Face tokenizer directory. Use `encode` and `decode` for whole strings. For generated tokens, call `stream_decoder()` once, `push(id)` for each token, then `finish()` to flush an incomplete UTF-8 sequence. [hf_load](src/llm/hf.rs) maps a local Hugging Face checkpoint into a named state dictionary. Use `WeightSource::One` for a tensor or `WeightSource::Stack` for a list of expert tensors.
+
 ## Verify
 
 The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies and PyTorch before running the live comparisons. The all-features command also requires both GPU APIs, FFmpeg with libx265 and the development tools listed above.

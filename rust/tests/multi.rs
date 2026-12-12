@@ -90,3 +90,18 @@ fn sharded_optimizer_keeps_partitions_and_skips_buffers() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn sharded_bitcast_alignment() -> Result<()> {
+    use rustygrad::DType;
+    let input = Tensor::from_slice(&[1u8, 2, 3, 4, 5, 6, 7, 8], [2, 4]);
+    let parts = input.shard(&[Device::Cpu; 2], Some(1));
+    let pairs = parts.bitcast(DType::U16);
+    assert_eq!(pairs.shard_axis(), Some(1));
+    assert_eq!(pairs.shards().unwrap()[0].to_vec_as::<u16>()?, [513, 1541]);
+    assert_eq!(pairs.bitcast(DType::U8).to_bytes()?, input.to_bytes()?);
+    let words = parts.bitcast(DType::U32);
+    assert_eq!(words.shard_axis(), None);
+    assert_eq!(words.to_bytes()?, input.to_bytes()?);
+    Ok(())
+}

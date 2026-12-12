@@ -142,6 +142,8 @@ pub(crate) fn distribute(op: &Op, src: &[Tensor], shape: &[usize], dtype: DType)
         | Op::Contiguous
         | Op::ContiguousBackward
         | Op::Detach => {}
+        // A wider dtype can straddle a partition boundary on the last axis.
+        Op::Bitcast if axis.is_none_or(|a| shape[a].is_multiple_of(n)) => {}
         Op::Permute(order) => axis = axis.map(|a| order.iter().position(|&i| i == a).unwrap()),
         Op::Expand => axis = axis.map(|a| a + shape.len() - src[0].ndim()),
         Op::Flip(axes) => reverse = axis.is_some_and(|a| axes.contains(&a)),
