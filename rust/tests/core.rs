@@ -573,7 +573,7 @@ fn schedule_shares_pure_reductions_across_outputs() -> Result<()> {
         })?;
         let [pos, neg] = jit.run([&x])?;
         assert_eq!(pos.to_vec()?, [f32::INFINITY; 4]);
-        assert_eq!(neg.to_vec()?, [f32::NEG_INFINITY; 4]);
+        assert_eq!(neg.to_vec()?, [f32::NEG_INFINITY; 4], "{device:?}");
     }
     Ok(())
 }

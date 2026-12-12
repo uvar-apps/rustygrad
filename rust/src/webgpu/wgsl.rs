@@ -155,6 +155,11 @@ fn mul_float(x:f32,y:f32)->f32{
     let a=bitcast<u32>(x)&0x7fffffffu;
     let b=bitcast<u32>(y)&0x7fffffffu;
     if((a==0u && b==0x7f800000u)||(a==0x7f800000u && b==0u)){return from_bits(0x7fc00000u);}
+    // Vulkan can fold a multiplication by -0 to +0. Preserve the sign
+    // through integer operations when the other operand is finite.
+    if((a==0u && b<0x7f800000u)||(b==0u && a<0x7f800000u)){
+        return from_bits((bitcast<u32>(x)^bitcast<u32>(y))&0x80000000u);
+    }
     return x*y;
 }
 fn reciprocal(x:f32)->f32{
