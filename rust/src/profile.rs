@@ -69,9 +69,11 @@ pub(crate) fn measure<T>(
 ) -> Result<T> {
     device.synchronize()?;
     #[cfg(feature = "cuda")]
-    let gpu = if device == Device::Cuda {
+    let gpu = if device.is_cuda() {
         Some(
-            crate::cuda::stream()?
+            device
+                .cuda_target()?
+                .compute()?
                 .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))?,
         )
     } else {
@@ -85,7 +87,9 @@ pub(crate) fn measure<T>(
     };
     #[cfg(feature = "cuda")]
     let duration = if let Some(begin) = gpu {
-        let end = crate::cuda::stream()?
+        let end = device
+            .cuda_target()?
+            .compute()?
             .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))?;
         Duration::from_secs_f64(begin.elapsed_ms(&end)? as f64 / 1000.)
     } else {
@@ -108,7 +112,7 @@ pub(crate) fn measure<T>(
     Ok(value)
 }
 
-fn label(device: Device) -> &'static str {
+fn label(device: Device) -> String {
     match device {
         Device::Cpu => "CPU",
         Device::Npy => "NPY",
@@ -118,11 +122,14 @@ fn label(device: Device) -> &'static str {
         Device::Disk => "DISK",
         #[cfg(feature = "cuda")]
         Device::Cuda => "CUDA",
+        #[cfg(feature = "cuda")]
+        Device::CudaOn(target) => return format!("CUDA:{}", target.ordinal),
         #[cfg(feature = "opencl")]
         Device::Cl => "CL",
         #[cfg(feature = "webgpu")]
         Device::WebGpu => "WEBGPU",
     }
+    .to_owned()
 }
 fn micros(d: Duration) -> f64 {
     d.as_secs_f64() * 1_000_000.

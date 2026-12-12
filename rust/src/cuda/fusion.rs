@@ -69,7 +69,12 @@ impl Fusion {
     }
 
     pub fn compile(self) -> Result<Program> {
-        Program::custom(self.src, self.threads, self.bytes)
+        Program::custom(
+            self.inputs[0].device().cuda_target()?,
+            self.src,
+            self.threads,
+            self.bytes,
+        )
     }
 
     // Require the exact shared numerator, scale and row axes. A different

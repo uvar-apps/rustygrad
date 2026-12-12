@@ -1,13 +1,15 @@
-//! CUDA C rendering, NVRTC compilation and launch on device zero.
+//! CUDA C rendering, NVRTC compilation and launch on indexed devices.
+mod buffer;
+pub use buffer::CudaBuffer;
+mod runtime;
+pub use runtime::{DeviceInfo, Renderer, Target, device_count};
 mod fusion;
 pub(crate) use fusion::Fusion;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 
-use cudarc::driver::{
-    CudaContext, CudaFunction, CudaSlice, CudaStream, DriverError, LaunchConfig, PushKernelArg,
-};
+use cudarc::driver::{CudaFunction, LaunchConfig, PushKernelArg};
 use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
 
 use crate::engine::{Buffer, Kernel};
@@ -15,27 +17,16 @@ use crate::{Result, Tensor};
 
 use crate::cstyle::{CUDA, THREADS, render};
 
-pub(crate) fn stream() -> Result<&'static Arc<CudaStream>> {
-    static STREAM: OnceLock<std::result::Result<Arc<CudaStream>, DriverError>> = OnceLock::new();
-    let stream = STREAM
-        .get_or_init(|| CudaContext::new(0).map(|ctx| ctx.default_stream()))
-        .as_ref()
-        .map_err(|e| *e)?;
-    stream.context().bind_to_thread()?;
-    Ok(stream)
-}
-
-pub(crate) fn upload(data: &[u8]) -> Result<CudaSlice<u8>> {
-    Ok(stream()?.clone_htod(data)?)
-}
-
-fn compile(src: String) -> Result<CudaFunction> {
-    static CACHE: LazyLock<Mutex<HashMap<String, CudaFunction>>> = LazyLock::new(Default::default);
+fn compile(target: Target, src: String) -> Result<CudaFunction> {
+    static CACHE: LazyLock<Mutex<HashMap<(Target, String), CudaFunction>>> =
+        LazyLock::new(Default::default);
     let mut cache = CACHE.lock().unwrap();
-    if let Some(f) = cache.get(&src) {
+    let key = (target, src);
+    if let Some(f) = cache.get(&key) {
         return Ok(f.clone());
     }
-    let ctx = stream()?.context();
+    let src = &key.1;
+    let ctx = target.compute()?.context();
     let (major, minor) = ctx.compute_capability()?;
     let opts = CompileOptions {
         options: vec![format!("--gpu-architecture=compute_{major}{minor}")],
@@ -55,19 +46,24 @@ fn compile(src: String) -> Result<CudaFunction> {
     if cache.len() >= 256 {
         cache.clear();
     }
-    cache.insert(src, f.clone());
+    cache.insert(key, f.clone());
     Ok(f)
 }
 
 pub(crate) struct Program {
+    target: Target,
     launch: Option<(CudaFunction, LaunchConfig)>,
     pub(crate) size: usize,
 }
 
 impl Program {
-    pub fn custom(src: String, threads: usize, size: usize) -> Result<Self> {
+    pub fn custom(target: Target, src: String, threads: usize, size: usize) -> Result<Self> {
         if size == 0 {
-            return Ok(Self { launch: None, size });
+            return Ok(Self {
+                target,
+                launch: None,
+                size,
+            });
         }
         if threads == 0 {
             return Err("custom kernel needs a nonempty launch".into());
@@ -78,14 +74,16 @@ impl Program {
             shared_mem_bytes: 0,
         };
         Ok(Self {
-            launch: Some((compile(src)?, cfg)),
+            target,
+            launch: Some((compile(target, src)?, cfg)),
             size,
         })
     }
 
-    pub fn new(kernel: &Kernel, inputs: &[Tensor]) -> Result<Self> {
+    pub fn new(target: Target, kernel: &Kernel, inputs: &[Tensor]) -> Result<Self> {
         if kernel.size == 0 {
             return Ok(Self {
+                target,
                 launch: None,
                 size: 0,
             });
@@ -97,8 +95,9 @@ impl Program {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        let func = compile(render(kernel, parallel, inputs, CUDA, false))?;
+        let func = compile(target, render(kernel, parallel, inputs, CUDA, false))?;
         Ok(Self {
+            target,
             launch: Some((func, cfg)),
             size: kernel
                 .size
@@ -107,23 +106,43 @@ impl Program {
         })
     }
 
-    pub fn run(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<CudaSlice<u8>> {
-        let stream = stream()?;
+    pub fn run(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<CudaBuffer> {
+        let stream = self.target.compute()?;
         let Some((func, cfg)) = &self.launch else {
-            return Ok(stream.null()?);
+            return CudaBuffer::zeros(self.target, 0);
         };
+        // Offset views can satisfy scalar alignment yet break vector loads,
+        // including after a size-changing bitcast. Stage just those inputs.
+        if inputs
+            .iter()
+            .any(|v| matches!(v.as_ref(),Buffer::Cuda(b) if b.ptr%16!=0))
+        {
+            let aligned = inputs
+                .iter()
+                .map(|v| match v.as_ref() {
+                    Buffer::Cuda(b) if b.ptr % 16 != 0 => {
+                        Ok(Rc::new(Buffer::Cuda(b.copy_to(self.target)?)))
+                    }
+                    _ => Ok(v.clone()),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return self.run(&aligned, reuse);
+        }
         // SAFETY: generated and custom kernels must initialize the full output.
-        let mut out = match reuse {
-            Some(Buffer::Cuda(data)) if data.len() == self.size => data,
-            _ => unsafe { stream.alloc::<u8>(self.size)? },
+        let out = match reuse {
+            Some(Buffer::Cuda(data)) if data.reusable(self.target, self.size) => data,
+            _ => CudaBuffer::uninit(self.target, self.size)?,
         };
         let mut args = stream.launch_builder(func);
-        args.arg(&mut out);
+        args.arg(&out.ptr);
         for input in inputs {
             let Buffer::Cuda(data) = &**input else {
                 unreachable!()
             };
-            args.arg(data);
+            if data.target().ordinal != self.target.ordinal {
+                return Err("cross-device CUDA kernel argument".into());
+            }
+            args.arg(&data.ptr);
         }
         // SAFETY: generated code uses the checked shapes and buffer order.
         // Custom kernels uphold the equivalent CustomKernel contract.

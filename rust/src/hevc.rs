@@ -14,7 +14,7 @@ impl HevcDecoder {
         let decoder = match device {
             Device::Cpu => av::decoder::find(av::codec::Id::HEVC),
             #[cfg(feature = "cuda")]
-            Device::Cuda => av::decoder::find_by_name("hevc_cuvid"),
+            Device::Cuda | Device::CudaOn(_) => av::decoder::find_by_name("hevc_cuvid"),
             _ => return Err("HEVC decoding requires CPU or CUDA".into()),
         }
         .ok_or("HEVC decoder unavailable")?;

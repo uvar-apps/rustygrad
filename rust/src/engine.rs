@@ -15,7 +15,7 @@ pub(crate) enum Buffer {
     #[cfg(feature = "opencl")]
     Cl(crate::opencl::Allocation),
     #[cfg(feature = "cuda")]
-    Cuda(cudarc::driver::CudaSlice<u8>),
+    Cuda(crate::cuda::CudaBuffer),
 }
 
 impl Buffer {
@@ -29,7 +29,7 @@ impl Buffer {
             #[cfg(feature = "opencl")]
             Self::Cl(data) => data.read(),
             #[cfg(feature = "cuda")]
-            Self::Cuda(data) => Ok(data.stream().clone_dtoh(data)?),
+            Self::Cuda(data) => data.read(),
         }
     }
 
@@ -52,9 +52,10 @@ impl Buffer {
                 _ => crate::opencl::Allocation::upload(&self.read()?)?,
             })),
             #[cfg(feature = "cuda")]
-            Device::Cuda => Ok(Self::Cuda(match self {
-                Self::Cpu(data) => crate::cuda::upload(data)?,
-                _ => crate::cuda::upload(&self.read()?)?,
+            Device::Cuda | Device::CudaOn(_) => Ok(Self::Cuda(match self {
+                Self::Cuda(data) => data.copy_to(device.cuda_target()?)?,
+                Self::Cpu(data) => crate::cuda::CudaBuffer::upload(device.cuda_target()?, data)?,
+                _ => crate::cuda::CudaBuffer::upload(device.cuda_target()?, &self.read()?)?,
             })),
         }
     }
@@ -329,14 +330,14 @@ impl Plan {
             return Self::Custom(t.clone());
         }
         #[cfg(feature = "cuda")]
-        if t.device() == Device::Cuda
+        if t.device().is_cuda()
             && let Some(fusion) = crate::cuda::Fusion::recognize(t)
         {
             return Self::Fusion(fusion);
         }
         let supports_mma = match t.device() {
             #[cfg(feature = "cuda")]
-            Device::Cuda => true,
+            Device::Cuda | Device::CudaOn(_) => true,
             Device::Python(crate::PythonTarget::Sm75) => true,
             _ => false,
         };
@@ -344,7 +345,7 @@ impl Plan {
             return Self::Mma(mma);
         }
         #[cfg(feature = "cuda")]
-        let split = if t.device() == Device::Cuda {
+        let split = if t.device().is_cuda() {
             split_reduction(t)
         } else {
             None
@@ -368,7 +369,7 @@ impl Plan {
     pub fn compile(self) -> Result<Program> {
         let (label, device) = match &self {
             #[cfg(feature = "cuda")]
-            Self::Fusion(f) => (f.label, Device::Cuda),
+            Self::Fusion(f) => (f.label, f.inputs[0].device()),
             Self::Scalar(k, d, _) => (
                 match k.reduce {
                     Some(Reduce::Sum) => "reduce_sum",
@@ -389,73 +390,82 @@ impl Plan {
             Self::Custom(t) => ("custom", t.device()),
             Self::Disk(_) => ("disk_range", Device::Disk),
         };
-        let executable = match self {
-            #[cfg(feature = "cuda")]
-            Self::Fusion(f) => Executable::Cuda(f.compile()?),
-            #[cfg(feature = "cuda")]
-            Self::Mma(mma) if device == Device::Cuda => {
-                Executable::Cuda(mma.layout.compile(mma.inputs[0].dtype())?)
-            }
-            Self::Mma(mma) => Executable::EmulateMma(mma.layout),
-            Self::Disk(t) => {
-                let (start, len) = crate::storage::disk_range(&t)?;
-                Executable::DiskRange(start, len)
-            }
-            Self::Custom(t) => {
-                let Op::Custom(kernel) = &t.0.op else {
-                    unreachable!()
-                };
-                match t.device() {
+        let executable =
+            match self {
+                #[cfg(feature = "cuda")]
+                Self::Fusion(f) => Executable::Cuda(f.compile()?),
+                #[cfg(feature = "cuda")]
+                Self::Mma(mma) if device.is_cuda() => Executable::Cuda(
+                    mma.layout
+                        .compile(device.cuda_target()?, mma.inputs[0].dtype())?,
+                ),
+                Self::Mma(mma) => Executable::EmulateMma(mma.layout),
+                Self::Disk(t) => {
+                    let (start, len) = crate::storage::disk_range(&t)?;
+                    Executable::DiskRange(start, len)
+                }
+                Self::Custom(t) => {
+                    let Op::Custom(kernel) = &t.0.op else {
+                        unreachable!()
+                    };
+                    match t.device() {
+                        Device::Null => Executable::Null,
+                        Device::Disk => unreachable!(),
+                        Device::Cpu | Device::Npy | Device::Python(_) => {
+                            Executable::Custom(kernel.clone(), t.nbytes())
+                        }
+                        #[cfg(feature = "webgpu")]
+                        Device::WebGpu => {
+                            let (src, threads) = kernel.webgpu(&t.0.src, &t)?;
+                            Executable::WebGpu(crate::webgpu::Program::custom(
+                                src,
+                                threads,
+                                t.nbytes(),
+                            )?)
+                        }
+                        #[cfg(feature = "opencl")]
+                        Device::Cl => {
+                            let (src, threads) = kernel.opencl(&t.0.src, &t)?;
+                            Executable::Cl(crate::opencl::Program::compile(
+                                src,
+                                threads,
+                                128,
+                                t.nbytes(),
+                            )?)
+                        }
+                        #[cfg(feature = "cuda")]
+                        Device::Cuda | Device::CudaOn(_) => {
+                            let (src, threads) = kernel.cuda(&t.0.src, &t)?;
+                            Executable::Cuda(crate::cuda::Program::custom(
+                                device.cuda_target()?,
+                                src,
+                                threads,
+                                t.nbytes(),
+                            )?)
+                        }
+                    }
+                }
+                Self::Scalar(kernel, device, _inputs) => match device {
                     Device::Null => Executable::Null,
                     Device::Disk => unreachable!(),
-                    Device::Cpu | Device::Npy | Device::Python(_) => {
-                        Executable::Custom(kernel.clone(), t.nbytes())
+                    #[cfg(feature = "clang")]
+                    Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
+                        Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
                     }
+                    Device::Cpu | Device::Npy => Executable::Cpu(kernel),
+                    Device::Python(_) => Executable::Python(kernel),
                     #[cfg(feature = "webgpu")]
                     Device::WebGpu => {
-                        let (src, threads) = kernel.webgpu(&t.0.src, &t)?;
-                        Executable::WebGpu(crate::webgpu::Program::custom(
-                            src,
-                            threads,
-                            t.nbytes(),
-                        )?)
+                        Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
                     }
                     #[cfg(feature = "opencl")]
-                    Device::Cl => {
-                        let (src, threads) = kernel.opencl(&t.0.src, &t)?;
-                        Executable::Cl(crate::opencl::Program::compile(
-                            src,
-                            threads,
-                            128,
-                            t.nbytes(),
-                        )?)
-                    }
+                    Device::Cl => Executable::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
                     #[cfg(feature = "cuda")]
-                    Device::Cuda => {
-                        let (src, threads) = kernel.cuda(&t.0.src, &t)?;
-                        Executable::Cuda(crate::cuda::Program::custom(src, threads, t.nbytes())?)
-                    }
-                }
-            }
-            Self::Scalar(kernel, device, _inputs) => match device {
-                Device::Null => Executable::Null,
-                Device::Disk => unreachable!(),
-                #[cfg(feature = "clang")]
-                Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
-                    Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
-                }
-                Device::Cpu | Device::Npy => Executable::Cpu(kernel),
-                Device::Python(_) => Executable::Python(kernel),
-                #[cfg(feature = "webgpu")]
-                Device::WebGpu => {
-                    Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
-                }
-                #[cfg(feature = "opencl")]
-                Device::Cl => Executable::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
-                #[cfg(feature = "cuda")]
-                Device::Cuda => Executable::Cuda(crate::cuda::Program::new(&kernel, &_inputs)?),
-            },
-        };
+                    Device::Cuda | Device::CudaOn(_) => Executable::Cuda(
+                        crate::cuda::Program::new(device.cuda_target()?, &kernel, &_inputs)?,
+                    ),
+                },
+            };
         Ok(Program {
             executable,
             label,

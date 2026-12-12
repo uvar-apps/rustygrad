@@ -16,7 +16,7 @@ mod conv;
 #[cfg(any(feature = "cuda", feature = "opencl", feature = "clang"))]
 mod cstyle;
 #[cfg(feature = "cuda")]
-mod cuda;
+pub mod cuda;
 mod custom;
 mod dtype;
 #[cfg(feature = "opencl")]
@@ -76,6 +76,8 @@ pub enum Device {
     Cl,
     #[cfg(feature = "cuda")]
     Cuda,
+    #[cfg(feature = "cuda")]
+    CudaOn(cuda::Target),
     #[cfg(feature = "webgpu")]
     WebGpu,
 }
@@ -95,7 +97,7 @@ impl Device {
             Ok(name) if name == "PYTHON" => Ok(Self::Python(PythonTarget::Generic)),
             Ok(name) if name == "PYTHON::sm_75" => Ok(Self::Python(PythonTarget::Sm75)),
             #[cfg(feature = "cuda")]
-            Ok(name) if name == "CUDA" => Ok(Self::Cuda),
+            Ok(name) if name == "CUDA" || name.starts_with("CUDA:") => Ok(name.parse::<cuda::Target>()?.device()),
             _ => Err(
                 "use DEV=CPU, PYTHON, PYTHON::sm_75, NPY, NULL, or enable the opencl, cuda or webgpu feature for CL, CUDA or WEBGPU"
                     .into(),
@@ -111,7 +113,7 @@ impl Device {
     pub fn synchronize(self) -> Result<()> {
         match self {
             #[cfg(feature = "cuda")]
-            Self::Cuda => Ok(crate::cuda::stream()?.synchronize()?),
+            Self::Cuda | Self::CudaOn(_) => self.cuda_target()?.synchronize(),
             #[cfg(feature = "opencl")]
             Self::Cl => crate::opencl::synchronize(),
             #[cfg(feature = "webgpu")]

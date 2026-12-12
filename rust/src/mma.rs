@@ -123,7 +123,7 @@ impl Mma {
             return None;
         }
         #[cfg(feature = "cuda")]
-        if out.device() == crate::Device::Cuda
+        if out.device().is_cuda()
             && let Some(product) = Self::matrix_product(&out.0.src[0])
         {
             return Some(product);
@@ -145,7 +145,7 @@ impl Mma {
         let product = match cast.0.op {
             Op::Cast if cast.0.src[0].dtype() == DType::F16 => &cast.0.src[0],
             #[cfg(feature = "cuda")]
-            Op::Binary(Binary::Mul) if out.device() == crate::Device::Cuda => cast,
+            Op::Binary(Binary::Mul) if out.device().is_cuda() => cast,
             _ => return None,
         };
         let &[ref leading @ .., m, n, k] = product.shape() else {
@@ -234,7 +234,11 @@ impl Layout {
     }
 
     #[cfg(feature = "cuda")]
-    pub fn compile(self, dtype: DType) -> Result<crate::cuda::Program> {
+    pub fn compile(
+        self,
+        target: crate::cuda::Target,
+        dtype: DType,
+    ) -> Result<crate::cuda::Program> {
         let Self {
             m,
             n,
@@ -252,7 +256,7 @@ impl Layout {
             && n.is_multiple_of(64)
             && k.is_multiple_of(32)
             && fits_u32(batch, m, n, k)
-            && crate::cuda::stream()?.context().compute_capability()? >= (7, 5)
+            && target.compute()?.context().compute_capability()? >= (7, 5)
         {
             Some(include_str!("cuda/tiled_mma.cu"))
         } else {
@@ -264,6 +268,7 @@ impl Layout {
                 shared_rhs as u8, transposed as u8
             );
             return crate::cuda::Program::custom(
+                target,
                 src,
                 batch * m.div_ceil(64) * n.div_ceil(64) * 128,
                 bytes,
@@ -275,7 +280,7 @@ impl Layout {
             transposed as u8,
             include_str!("cuda/mma.cu")
         );
-        crate::cuda::Program::custom(src, tiles * 32, bytes)
+        crate::cuda::Program::custom(target, src, tiles * 32, bytes)
     }
 }
 
