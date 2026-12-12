@@ -270,3 +270,17 @@ fn literal_commit_and_alu() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn explicit_accumulator() -> Result<()> {
+    for dev in devices() {
+        let x = Tensor::from_slice(&[100u8, 100, 100], [1, 3]).to(dev);
+        let y = Tensor::from_slice(&[1u8, 1, 1], [3, 1]).to(dev);
+        assert_eq!(x.matmul_dtype(&y, I64).to_vec_as::<i64>()?, [300]);
+        assert_eq!(x.matmul(&y).to_vec_as::<u8>()?, [44]);
+        let t = Tensor::from([2048., 1.]).half().to(dev);
+        assert_eq!(t.sum_axes_dtype(&[0], false, F32).item()?, 2049.);
+        assert_eq!(t.sum().item()?, 2048.);
+    }
+    Ok(())
+}

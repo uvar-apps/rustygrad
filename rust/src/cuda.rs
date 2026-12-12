@@ -1,4 +1,6 @@
 //! CUDA C rendering, NVRTC compilation and launch on device zero.
+mod mma;
+pub(crate) use mma::Mma;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};

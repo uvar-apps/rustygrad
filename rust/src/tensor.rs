@@ -675,14 +675,18 @@ impl Tensor {
     }
 
     pub fn sum_axes(&self, axes: &[isize], keepdim: bool) -> Self {
-        let sum =
-            self.cast(self.dtype().sum_acc_dtype())
-                .reduce(Reduce::Sum, &self.axes(axes), keepdim);
+        let sum = self.sum_axes_dtype(axes, keepdim, self.dtype().sum_acc_dtype());
         if self.is_floating_point() {
             sum.cast(self.dtype())
         } else {
             sum
         }
+    }
+
+    /// Select the accumulator and result dtype explicitly.
+    pub fn sum_axes_dtype(&self, axes: &[isize], keepdim: bool, dtype: DType) -> Self {
+        self.cast(dtype)
+            .reduce(Reduce::Sum, &self.axes(axes), keepdim)
     }
 
     pub fn sum_axis(&self, axis: isize, keepdim: bool) -> Self {
@@ -721,6 +725,15 @@ impl Tensor {
 
     /// Dot product, matrix product or broadcast batch matrix product.
     pub fn matmul(&self, rhs: &Self) -> Self {
+        self.matmul_impl(rhs, None)
+    }
+
+    /// Accumulate the product and return the result in the supplied dtype.
+    pub fn matmul_dtype(&self, rhs: &Self, dtype: DType) -> Self {
+        self.matmul_impl(rhs, Some(dtype))
+    }
+
+    fn matmul_impl(&self, rhs: &Self, dtype: Option<DType>) -> Self {
         assert!(
             self.ndim() > 0 && rhs.ndim() > 0,
             "matmul requires non-scalars"
@@ -738,9 +751,13 @@ impl Tensor {
         } else {
             rhs.clone()
         };
-        (self.reshape(a) * w)
-            .sum_axis(-1, false)
-            .cast(self.dtype().promote(rhs.dtype()))
+        let product = self.reshape(a) * w;
+        match dtype {
+            Some(dt) => product.sum_axes_dtype(&[-1], false, dt),
+            None => product
+                .sum_axis(-1, false)
+                .cast(self.dtype().promote(rhs.dtype())),
+        }
     }
 
     pub fn linear(&self, weight: &Self, bias: Option<&Self>) -> Self {

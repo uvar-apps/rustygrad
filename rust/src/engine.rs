@@ -259,6 +259,8 @@ pub(crate) enum Program {
 
 /// Kernel selection and fusion happen before compilation or device access.
 pub(crate) enum Plan {
+    #[cfg(feature = "cuda")]
+    Mma(crate::cuda::Mma),
     Custom(Tensor),
     Disk(Tensor),
     Scalar(Kernel, Device, Vec<Tensor>),
@@ -272,12 +274,20 @@ impl Plan {
         if matches!(t.0.op, Op::Custom(_)) {
             return Self::Custom(t.clone());
         }
+        #[cfg(feature = "cuda")]
+        if t.device() == Device::Cuda
+            && let Some(mma) = crate::cuda::Mma::recognize(t)
+        {
+            return Self::Mma(mma);
+        }
         let (kernel, inputs) = Kernel::lower(t);
         Self::Scalar(kernel, t.device(), inputs)
     }
 
     pub fn inputs(&self) -> &[Tensor] {
         match self {
+            #[cfg(feature = "cuda")]
+            Self::Mma(mma) => &mma.inputs,
             Self::Custom(t) | Self::Disk(t) => &t.0.src,
             Self::Scalar(_, _, inputs) => inputs,
         }
@@ -285,6 +295,8 @@ impl Plan {
 
     pub fn compile(self) -> Result<Program> {
         Ok(match self {
+            #[cfg(feature = "cuda")]
+            Self::Mma(mma) => Program::Cuda(mma.compile()?),
             Self::Disk(t) => {
                 let (start, len) = crate::storage::disk_range(&t)?;
                 Program::DiskRange(start, len)

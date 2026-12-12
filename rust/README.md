@@ -26,6 +26,8 @@ RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 
 Set `DEBUG=4` to print CUDA C or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
 
+On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and emits [16 by 8 by 8 Tensor Core operations](src/cuda/mma.cu) with float32 accumulation. The row count must be divisible by 16 and the column and contraction lengths by 8. Use `x.matmul_dtype(&w, DType::F32)` to keep the result in float32. The default returns the promoted input type. Set `TC=0` before compilation to use scalar kernels. The two paths can round products differently.
+
 ## Train on MNIST
 
 The [Rust example](examples/beautiful_mnist.rs) follows [beautiful_mnist.py](../examples/beautiful_mnist.py) with four convolutions, two batch normalization and pooling stages, and a linear classifier. It uses Adam, a fixed seed of 42, and scales pixels to [0, 1]. It samples on the host and uploads one batch at a time. Training uses lazy graphs, and evaluation caches a compiled graph per batch shape, including the final partial batch.
