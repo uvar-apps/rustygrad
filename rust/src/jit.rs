@@ -1,5 +1,6 @@
 //! Graph export, scheduling, device compilation, linking and repeated execution.
 mod memory;
+mod opt;
 use crate::{
     DType, Device, Result, Tensor,
     engine::{Buffer, Plan, Program},
@@ -66,7 +67,15 @@ pub struct Linked<'a> {
 // A replacement cuts off traversal into the old node's dependencies.
 fn rewrite(
     outputs: &[&Tensor],
+    replace: impl FnMut(&Tensor) -> Result<Option<Tensor>>,
+) -> Result<Vec<Tensor>> {
+    rewrite_with(outputs, replace, std::convert::identity)
+}
+
+fn rewrite_with(
+    outputs: &[&Tensor],
     mut replace: impl FnMut(&Tensor) -> Result<Option<Tensor>>,
+    mut finish: impl FnMut(Tensor) -> Tensor,
 ) -> Result<Vec<Tensor>> {
     let mut stack: Vec<_> = outputs.iter().rev().map(|&t| (t, false)).collect();
     let mut done = HashMap::<usize, Tensor>::new();
@@ -75,15 +84,19 @@ fn rewrite(
             continue;
         }
         if visited {
-            let src = t.0.src.iter().map(|v| done[&v.0.id].clone()).collect();
-            let value = Tensor::new(
-                t.0.op.clone(),
-                src,
-                t.shape().to_vec(),
-                t.device(),
-                t.dtype(),
-            );
-            done.insert(t.0.id, value);
+            let value = if t.0.src.iter().all(|v| done[&v.0.id].0.id == v.0.id) {
+                t.clone()
+            } else {
+                let src = t.0.src.iter().map(|v| done[&v.0.id].clone()).collect();
+                Tensor::new(
+                    t.0.op.clone(),
+                    src,
+                    t.shape().to_vec(),
+                    t.device(),
+                    t.dtype(),
+                )
+            };
+            done.insert(t.0.id, finish(value));
         } else if let Some(replacement) = replace(t)? {
             done.insert(t.0.id, replacement);
         } else {
@@ -174,7 +187,7 @@ impl Export {
             outputs: vec![],
         };
         let mut slots = HashMap::new();
-        for out in self.outputs {
+        for out in opt::optimize(&self.outputs)? {
             let slot = linear.slot(&out, &mut slots)?;
             linear.outputs.push((slot, TensorSpec::from(&out)));
         }

@@ -551,3 +551,29 @@ fn strided_window_values_and_overlapping_gradients() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn schedule_shares_pure_reductions_across_outputs() -> Result<()> {
+    use rustygrad::TinyJit;
+    for device in devices() {
+        let x = Tensor::from([[1., 2.], [3., 4.]])
+            .to(device)
+            .materialize()?;
+        let first = (&x + 1.).square().sum_axis(0, false);
+        let second = (x.t().t().flatten(0).reshape([2, 2]) + 1.)
+            .square()
+            .sum_axis(0, false);
+        let (plan, _) = Tensor::linear_with_externs(&[&first, &second])?;
+        assert_eq!(plan.kernel_count(), 1);
+        let result = Tensor::run(&plan.compile()?, &[&x])?;
+        assert_eq!(result[0].to_vec()?, [20., 34.]);
+        assert_eq!(result[1].to_vec()?, [20., 34.]);
+        let jit = TinyJit::capture([&x], |[x]| {
+            Ok([(&x * 0.).reciprocal(), (&x * (-0.)).reciprocal()])
+        })?;
+        let [pos, neg] = jit.run([&x])?;
+        assert_eq!(pos.to_vec()?, [f32::INFINITY; 4]);
+        assert_eq!(neg.to_vec()?, [f32::NEG_INFINITY; 4]);
+    }
+    Ok(())
+}
