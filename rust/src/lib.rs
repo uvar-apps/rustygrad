@@ -37,11 +37,11 @@ pub use training::{Attention, Reduction};
 
 pub use autograd::Gradients;
 pub use conv::{Conv1dOptions, Conv2dOptions, ConvOptions, Interpolation};
-pub use dtype::{DType, Element};
+pub use dtype::{DType, Element, Scalar};
 pub use indexing::ScatterReduce;
 pub use jit::{Compiled, Export, Linked, Schedule, TensorSpec, TinyJit};
 pub use rng::Generator;
-pub use tensor::Tensor;
+pub use tensor::{Alu, Binary, Operand, Tensor, Unary};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;

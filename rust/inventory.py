@@ -28,7 +28,7 @@ tensor = {n for n in dir(Tensor) if not n.startswith('_') and (callable(getattr(
 rust = methods('Tensor') | methods('Generator')
 # Rust Clone shares storage and history, unlike Tensor.clone.
 rust -= {'clone'}
-aliases = {'T':'t', 'eq':'equal', 'where':'where_cond', 'mod':'modulo', 'tolist':'to_vec', 'data':'to_bytes', 'manual_seed':'manual_seed'}
+aliases = {'clone':'clone_to','T':'t', 'eq':'equal', 'where':'where_cond', 'mod':'modulo', 'tolist':'to_vec', 'data':'to_bytes', 'manual_seed':'manual_seed'}
 rust |= {k for k,v in aliases.items() if v in rust}
 layers = rust_items('nn')
 runtimes = {p.stem[4:] for p in (root/'tinygrad/runtime').glob('ops_*.py')}

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::{DType, Device, Element, Result, dtype::Scalar, engine::Buffer};
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Unary {
+pub enum Unary {
     Neg,
     Recip,
     Exp2,
@@ -17,7 +17,7 @@ pub(crate) enum Unary {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Binary {
+pub enum Binary {
     Add,
     Mul,
     Max,
@@ -59,6 +59,8 @@ pub(crate) enum Op {
     Gather,
     Custom(Rc<dyn crate::CustomKernel>),
     Const(Scalar),
+    Literal(Scalar),
+    Invalid,
     Cast,
     Bitcast,
     Arange,
@@ -250,6 +252,15 @@ impl Tensor {
     }
 
     pub fn cast(&self, dtype: DType) -> Self {
+        if let Op::Literal(v) = self.0.op {
+            return Self::new(
+                Op::Const(dtype.cast(v)),
+                vec![],
+                vec![],
+                self.device(),
+                dtype,
+            );
+        }
         if dtype == self.dtype() {
             return self.clone();
         }
@@ -352,6 +363,9 @@ impl Tensor {
     }
 
     pub fn to(&self, device: Device) -> Self {
+        if let Op::Literal(v) = self.0.op {
+            return Self::new(Op::Literal(v), vec![], vec![], device, self.dtype());
+        }
         if self.0.shards.is_some() {
             return self
                 .apply(Op::Gather, self.shape().to_vec())
@@ -543,7 +557,7 @@ impl Tensor {
     pub(crate) fn binary(&self, rhs: &Self, op: Binary) -> Self {
         assert_eq!(self.device(), rhs.device(), "device mismatch");
         let shape = broadcast(self.shape(), rhs.shape());
-        let common = self.dtype().promote(rhs.dtype());
+        let common = self.common_dtype(rhs);
         let dtype = if matches!(op, Binary::Less | Binary::Equal) {
             DType::Bool
         } else {
@@ -576,7 +590,7 @@ impl Tensor {
         assert_eq!(self.device(), a.device(), "device mismatch");
         assert_eq!(self.device(), b.device(), "device mismatch");
         let shape = broadcast(self.shape(), &broadcast(a.shape(), b.shape()));
-        let dtype = a.dtype().promote(b.dtype());
+        let dtype = a.common_dtype(b);
         Self::new(
             Op::Where,
             vec![
@@ -858,11 +872,11 @@ macro_rules! binary_op {
 binary_op!(Add, add, |a: &Tensor, b: &Tensor| a.binary(b, Binary::Add));
 binary_op!(Mul, mul, |a: &Tensor, b: &Tensor| a.binary(b, Binary::Mul));
 binary_op!(Sub, sub, |a: &Tensor, b: &Tensor| {
-    let dtype = a.dtype().promote(b.dtype());
+    let dtype = a.common_dtype(b);
     a.cast(dtype) + (-b.cast(dtype))
 });
 binary_op!(Div, div, |a: &Tensor, b: &Tensor| {
-    let t = a.dtype().promote(b.dtype());
+    let t = a.common_dtype(b);
     let dtype = if t.is_float() { t } else { DType::F32 };
     a.cast(dtype) * b.cast(dtype).reciprocal()
 });
@@ -947,5 +961,120 @@ impl Tensor {
             device,
             dtype,
         )
+    }
+}
+
+/// Public arithmetic operations accepted by the graph builder.
+#[derive(Clone, Copy, Debug)]
+pub enum Alu {
+    Unary(Unary),
+    Binary(Binary),
+    Where,
+}
+
+pub enum Operand {
+    Value(Scalar),
+    Tensor(Tensor),
+}
+impl From<Scalar> for Operand {
+    fn from(v: Scalar) -> Self {
+        Self::Value(v)
+    }
+}
+impl From<&Tensor> for Operand {
+    fn from(t: &Tensor) -> Self {
+        Self::Tensor(t.clone())
+    }
+}
+impl From<Tensor> for Operand {
+    fn from(t: Tensor) -> Self {
+        Self::Tensor(t)
+    }
+}
+macro_rules! operands {
+    ($kind:ident, $($t:ty),*) => {$(
+        impl From<$t> for Operand {
+            fn from(v:$t)->Self{Self::Value(Scalar::$kind(v.into()))}
+        }
+    )*};
+}
+operands!(Int, u8, i8, u16, i16, u32, i32, u64, i64, i128);
+operands!(Float, f32, f64);
+
+impl Tensor {
+    /// An untyped numeric literal retains its source precision until cast
+    /// or combined with a typed operand. Use r#const for the Rust keyword.
+    pub fn r#const(value: Scalar, dtype: Option<DType>) -> Self {
+        let (op, dt) = match dtype {
+            Some(dt) => (Op::Const(dt.cast(value)), dt),
+            None => (
+                Op::Literal(value),
+                match value {
+                    Scalar::Int(i) => DType::commit_int(i, i, None),
+                    Scalar::Float(_) => DType::F32,
+                },
+            ),
+        };
+        Self::new(op, vec![], vec![], Device::Cpu, dt)
+    }
+    pub fn commit_dtype(&self, default_int: Option<DType>) -> DType {
+        match self.0.op {
+            Op::Literal(Scalar::Int(i)) => DType::commit_int(i, i, default_int),
+            _ => self.dtype(),
+        }
+    }
+    fn common_dtype(&self, rhs: &Self) -> DType {
+        let weak = |literal: &Self, strong: &Self| match literal.0.op {
+            Op::Literal(Scalar::Int(_)) if strong.dtype() != DType::Bool => Some(strong.dtype()),
+            Op::Literal(Scalar::Float(_)) if strong.is_floating_point() => Some(strong.dtype()),
+            _ => None,
+        };
+        if !matches!(rhs.0.op, Op::Literal(_))
+            && let Some(dt) = weak(self, rhs)
+        {
+            return dt;
+        }
+        if !matches!(self.0.op, Op::Literal(_))
+            && let Some(dt) = weak(rhs, self)
+        {
+            return dt;
+        }
+        self.dtype().promote(rhs.dtype())
+    }
+    pub fn ufix(&self, arg: impl Into<Operand>) -> Self {
+        match arg.into() {
+            Operand::Value(v) => Self::r#const(v, None).to(self.device()),
+            Operand::Tensor(t) => t,
+        }
+    }
+    /// An anonymous result slot. Reading it before assignment is an error.
+    pub fn invalids(shape: impl AsRef<[usize]>, dtype: DType, device: Device) -> Self {
+        Self::new(Op::Invalid, vec![], shape.as_ref().to_vec(), device, dtype)
+    }
+    pub fn alu(&self, op: Alu, src: &[&Self]) -> Self {
+        match (op, src) {
+            (Alu::Unary(u), []) => self.unary(u),
+            (Alu::Binary(Binary::Threefry), [rhs]) => self.threefry(rhs),
+            (Alu::Binary(b), [rhs]) => {
+                if matches!(
+                    b,
+                    Binary::Shl
+                        | Binary::Shr
+                        | Binary::And
+                        | Binary::Or
+                        | Binary::Xor
+                        | Binary::TruncDiv
+                        | Binary::TruncMod
+                ) {
+                    assert!(
+                        !self.common_dtype(rhs).is_float(),
+                        "expected integer operands"
+                    );
+                }
+                self.binary(rhs, b)
+            }
+            (Alu::Where, [a, b]) => self.where_cond(a, b),
+            _ => panic!("wrong operand count for {op:?}"),
+        }
     }
 }

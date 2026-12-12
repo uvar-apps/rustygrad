@@ -190,6 +190,7 @@ impl Linear<Plan> {
                 self.specs.get(*i).ok_or("invalid input slot")?.check(t)?;
                 return Ok(*i);
             }
+            Op::Invalid => return Err("unassigned tensor in graph".into()),
             Op::Buffer => return Err("unbound buffer".into()),
             Op::Gather | Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
                 return self.slot(&t.0.src[0], slots);

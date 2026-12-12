@@ -243,3 +243,28 @@ fn keccak_messages_and_jit() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn literal_commit_and_alu() -> Result<()> {
+    use rustygrad::{Alu, Binary, Scalar};
+    let small = Tensor::r#const(Scalar::Int(30), None);
+    assert_eq!(small.commit_dtype(Some(I8)), I8);
+    let high = Tensor::r#const(Scalar::Int(u64::MAX as i128), None);
+    assert_eq!(high.commit_dtype(None), U64);
+    for device in devices() {
+        let x = Tensor::from_slice(&[2i16, 3], [2]).to(device);
+        let out = x.alu(Alu::Binary(Binary::Add), &[&x.ufix(30)]);
+        assert_eq!(out.dtype(), I16);
+        assert_eq!(out.to_vec_as::<i16>()?, [32, 33]);
+        let mut dest = Tensor::invalids([2], I16, device);
+        assert!(dest.to_bytes().is_err());
+        dest.assign(&out);
+        assert_eq!(dest.to_bytes()?, out.to_bytes()?);
+        let a = Tensor::from_slice(&[1f64], []).to(device);
+        let b = &a + a.ufix(1.0000000001f64);
+        assert_eq!(b.item_as::<f64>()?, 2.0000000001);
+        let c = a.half();
+        assert_eq!((&c + c.ufix(1.)).dtype(), F16);
+    }
+    Ok(())
+}

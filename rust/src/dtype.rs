@@ -244,7 +244,7 @@ impl DType {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Scalar {
+pub enum Scalar {
     Int(i128),
     Float(f64),
 }
@@ -349,5 +349,20 @@ impl Element for bool {
     }
     fn read(bytes: &[u8]) -> Self {
         bytes[0] != 0
+    }
+}
+
+impl DType {
+    pub fn commit_int(lo: i128, hi: i128, default_int: Option<Self>) -> Self {
+        assert!(lo <= hi, "invalid integer range");
+        let first = default_int.unwrap_or(I32);
+        assert!(first.is_int());
+        [first, I32, I64, U64]
+            .into_iter()
+            .find(|dt| dt.int_min() <= lo && hi <= dt.int_max())
+            .unwrap_or_else(|| {
+                assert_ne!(lo, hi, "integer literal outside all storage formats");
+                I64
+            })
     }
 }

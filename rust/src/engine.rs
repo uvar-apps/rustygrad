@@ -63,6 +63,7 @@ impl Tensor {
                 self.0.src[0].buffer()?
             }
             Op::Copy => Rc::new(self.0.src[0].buffer()?.copy_to(self.device())?),
+            Op::Invalid => return Err("read of an invalid tensor".into()),
             Op::Buffer | Op::Param(_) => {
                 return Err("cannot read a JIT input during capture".into());
             }
@@ -385,6 +386,7 @@ impl Kernel {
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
             Op::Buffer
+            | Op::Invalid
             | Op::Shard(..)
             | Op::Param(_)
             | Op::Custom(_)
@@ -396,6 +398,7 @@ impl Kernel {
                 ctx.load(t, index)
             }
             Op::Const(c) => Instr::Const(*c),
+            Op::Literal(c) => Instr::Const(t.dtype().cast(*c)),
             Op::Arange => Instr::Index(index),
             Op::Cast => Instr::Cast(self.emit(&src[0], index, ctx)),
             Op::Gather | Op::Reshape | Op::Detach | Op::ContiguousBackward => {

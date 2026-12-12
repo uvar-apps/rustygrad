@@ -94,7 +94,14 @@ impl Tensor {
             return;
         };
         let dx = match &self.0.op {
-            Op::Buffer | Op::Param(_) | Op::Const(_) | Op::Detach | Op::Bitcast | Op::Arange => {
+            Op::Buffer
+            | Op::Invalid
+            | Op::Literal(_)
+            | Op::Param(_)
+            | Op::Const(_)
+            | Op::Detach
+            | Op::Bitcast
+            | Op::Arange => {
                 return;
             }
             Op::Custom(kernel) => {
