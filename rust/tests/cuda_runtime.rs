@@ -72,7 +72,9 @@ fn external_memory_interoperability() -> Result<()> {
     // and is only read through its own stream after the CUDA sync below.
     let buffer = unsafe { CudaBuffer::from_external(Target::default(), addr, 12, data.clone())? };
     let x = Tensor::from_cuda_buffer(buffer.clone(), [3], DType::F32)?;
-    buffer.copy_from(&(&x + 1.).cuda_buffer()?)?;
+    let mut imported = x.clone();
+    imported.assign(&(&x + 1.)).realize()?;
+    drop(imported);
     Device::Cuda.synchronize()?;
     assert_eq!(stream.clone_dtoh(data.as_ref())?, [3., 5., 7.]);
     drop(data);
@@ -180,5 +182,47 @@ fn cuda_compilers_and_native_3d_launch() -> Result<()> {
         assert!(t.load_ptx(&ptx, "other").is_err());
         assert!(t.compile_cuda("broken program").is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn writeback_through_views_and_replay() -> Result<()> {
+    let x = Tensor::arange(12)
+        .float()
+        .reshape([3, 4])
+        .to(Device::Cuda)
+        .materialize()?;
+    let sub = x.narrow(0, 1, 2).narrow(0, 1, 1);
+    assert_eq!(
+        sub.cuda_buffer()?.device_ptr(),
+        x.cuda_buffer()?.device_ptr() + 32
+    );
+    let mut v = x.t().narrow(0, 1, 2).flip(&[1]);
+    let values = Tensor::from([[11., 12., 13.], [21., 22., 23.]]).to(Device::Cuda);
+    v.try_assign(&values)?.realize()?;
+    assert_eq!(
+        x.to_vec()?,
+        [0., 13., 23., 3., 4., 12., 22., 7., 8., 11., 21., 11.]
+    );
+    let mut expanded = x.expand([2, 3, 4]);
+    assert!(expanded.try_assign(&x).is_err());
+    let jit = TinyJit::capture([&x], |[x]| {
+        let mut part = x.narrow(0, 1, 1);
+        let rhs = &part + 10.;
+        part.try_assign(&rhs)?;
+        Ok([part])
+    })?;
+    assert_eq!(jit.run([&x])?[0].to_vec()?, [14., 22., 32., 17.]);
+    assert_eq!(jit.run([&x])?[0].to_vec()?, [24., 32., 42., 27.]);
+    let y = x.zeros_like().materialize()?;
+    assert_eq!(jit.run([&y])?[0].to_vec()?, [10.; 4]);
+    assert_eq!(
+        y.to_vec()?,
+        [0., 0., 0., 0., 10., 10., 10., 10., 0., 0., 0., 0.]
+    );
+    assert_eq!(
+        x.to_vec()?,
+        [0., 13., 23., 3., 24., 32., 42., 27., 8., 11., 21., 11.]
+    );
     Ok(())
 }

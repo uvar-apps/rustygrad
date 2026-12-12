@@ -44,9 +44,9 @@ impl Disk {
     }
 }
 
-pub(crate) fn disk_range(t: &Tensor) -> Result<(usize, usize)> {
+pub(crate) fn contiguous_range(t: &Tensor) -> Result<(usize, usize)> {
     let crate::tensor::Op::Shrink(bounds) = &t.0.op else {
-        return Err("move file data to a compute device first".into());
+        return Err("expected a contiguous slice".into());
     };
     let mut start = 0;
     let mut end = 0;
@@ -58,7 +58,7 @@ pub(crate) fn disk_range(t: &Tensor) -> Result<(usize, usize)> {
         end = end * n + hi - 1;
     }
     if end + 1 - start != t.numel() {
-        return Err("noncontiguous disk view requires transfer first".into());
+        return Err("view is not a contiguous byte range".into());
     }
     Ok((start * t.element_size(), t.nbytes()))
 }

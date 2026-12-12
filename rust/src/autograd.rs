@@ -104,6 +104,11 @@ impl Tensor {
             | Op::Arange => {
                 return;
             }
+            #[cfg(feature = "cuda")]
+            Op::CudaStore => {
+                grads.add(&rest[0], g.clone());
+                return;
+            }
             Op::Custom(kernel) => {
                 let derivatives = kernel.backward(&self.0.src, g);
                 assert_eq!(derivatives.len(), self.0.src.len());

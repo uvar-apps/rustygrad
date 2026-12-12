@@ -272,6 +272,10 @@ enum Executable {
     #[cfg(feature = "clang")]
     Clang(crate::clang::Program),
     DiskRange(usize, usize),
+    #[cfg(feature = "cuda")]
+    CudaRange(usize, usize),
+    #[cfg(feature = "cuda")]
+    CudaStore,
     Null,
     Custom(Rc<dyn crate::CustomKernel>, usize),
     #[cfg(feature = "webgpu")]
@@ -289,6 +293,8 @@ pub(crate) enum Plan {
     Fusion(crate::cuda::Fusion),
     Custom(Tensor),
     Disk(Tensor),
+    #[cfg(feature = "cuda")]
+    CudaMemory(Tensor),
     Scalar(Kernel, Device, Vec<Tensor>),
 }
 
@@ -326,6 +332,10 @@ impl Plan {
         if t.device() == Device::Disk {
             return Self::Disk(t.clone());
         }
+        #[cfg(feature = "cuda")]
+        if t.device().is_cuda() && (matches!(t.0.op, Op::CudaStore) || t.is_cuda_view()) {
+            return Self::CudaMemory(t.clone());
+        }
         if matches!(t.0.op, Op::Custom(_)) {
             return Self::Custom(t.clone());
         }
@@ -359,6 +369,8 @@ impl Plan {
     pub fn inputs(&self) -> &[Tensor] {
         match self {
             #[cfg(feature = "cuda")]
+            Self::CudaMemory(t) => &t.0.src,
+            #[cfg(feature = "cuda")]
             Self::Fusion(f) => &f.inputs,
             Self::Mma(mma) => &mma.inputs,
             Self::Custom(t) | Self::Disk(t) => &t.0.src,
@@ -368,6 +380,15 @@ impl Plan {
 
     pub fn compile(self) -> Result<Program> {
         let (label, device) = match &self {
+            #[cfg(feature = "cuda")]
+            Self::CudaMemory(t) => (
+                if matches!(t.0.op, Op::CudaStore) {
+                    "cuda_store"
+                } else {
+                    "cuda_view"
+                },
+                t.device(),
+            ),
             #[cfg(feature = "cuda")]
             Self::Fusion(f) => (f.label, f.inputs[0].device()),
             Self::Scalar(k, d, _) => (
@@ -393,6 +414,15 @@ impl Plan {
         let executable =
             match self {
                 #[cfg(feature = "cuda")]
+                Self::CudaMemory(t) => {
+                    if matches!(t.0.op, Op::CudaStore) {
+                        Executable::CudaStore
+                    } else {
+                        let (start, len) = crate::storage::contiguous_range(&t)?;
+                        Executable::CudaRange(start, len)
+                    }
+                }
+                #[cfg(feature = "cuda")]
                 Self::Fusion(f) => Executable::Cuda(f.compile()?),
                 #[cfg(feature = "cuda")]
                 Self::Mma(mma) if device.is_cuda() => Executable::Cuda(
@@ -401,7 +431,7 @@ impl Plan {
                 ),
                 Self::Mma(mma) => Executable::EmulateMma(mma.layout),
                 Self::Disk(t) => {
-                    let (start, len) = crate::storage::disk_range(&t)?;
+                    let (start, len) = crate::storage::contiguous_range(&t)?;
                     Executable::DiskRange(start, len)
                 }
                 Self::Custom(t) => {
@@ -496,6 +526,8 @@ impl Program {
             #[cfg(feature = "opencl")]
             Executable::Cl(p) => p.bytes,
             #[cfg(feature = "cuda")]
+            Executable::CudaRange(..) | Executable::CudaStore => return None,
+            #[cfg(feature = "cuda")]
             Executable::Cuda(p) => p.size,
         };
         Some((self.device, bytes))
@@ -530,6 +562,23 @@ impl Executable {
         }
         Ok(Rc::new(match self {
             Self::Null => Buffer::Null,
+            #[cfg(feature = "cuda")]
+            Self::CudaRange(start, len) => {
+                let Buffer::Cuda(data) = inputs[0].as_ref() else {
+                    return Err("expected CUDA storage".into());
+                };
+                Buffer::Cuda(data.view(*start, *len)?)
+            }
+            #[cfg(feature = "cuda")]
+            Self::CudaStore => {
+                let (Buffer::Cuda(dst), Buffer::Cuda(src)) =
+                    (inputs[0].as_ref(), inputs[1].as_ref())
+                else {
+                    return Err("expected CUDA storage".into());
+                };
+                dst.copy_from(src)?;
+                return Ok(inputs[0].clone());
+            }
             Self::DiskRange(start, len) => {
                 let Buffer::Disk(file) = inputs[0].as_ref() else {
                     return Err("expected disk storage".into());
@@ -615,6 +664,8 @@ impl Kernel {
         let src = &t.0.src;
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
+            #[cfg(feature = "cuda")]
+            Op::CudaStore => ctx.load(t, index),
             Op::Buffer
             | Op::Invalid
             | Op::FromShards(_)

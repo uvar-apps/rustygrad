@@ -68,6 +68,8 @@ pub(crate) enum Op {
     Arange,
     Flip(Vec<usize>),
     Copy,
+    #[cfg(feature = "cuda")]
+    CudaStore,
     Detach,
     Contiguous,
     ContiguousBackward,
@@ -920,9 +922,24 @@ impl Tensor {
         self
     }
     pub fn assign(&mut self, value: &Self) -> &mut Self {
-        assert_eq!(self.dtype(), value.dtype());
-        assert_eq!(self.device(), value.device());
-        self.replace(&value.expand(self.shape()))
+        self.try_assign(value).expect("tensor assignment")
+    }
+
+    pub fn try_assign(&mut self, value: &Self) -> Result<&mut Self> {
+        if self.dtype() != value.dtype() || self.device() != value.device() {
+            return Err("assignment requires matching device and dtype".into());
+        }
+        if self.0.id == value.0.id {
+            return Ok(self);
+        }
+        let value = value.expand(self.shape());
+        #[cfg(feature = "cuda")]
+        if self.device().is_cuda()
+            && let Some(write) = self.cuda_assignment(&value)?
+        {
+            return Ok(self.replace(&write));
+        }
+        Ok(self.replace(&value))
     }
     pub fn to_(&mut self, device: Device) -> &mut Self {
         self.replace(&self.to(device))
