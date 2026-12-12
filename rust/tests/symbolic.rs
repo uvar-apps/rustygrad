@@ -422,3 +422,31 @@ mod capture {
         Ok(())
     }
 }
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires CUDA"]
+fn symbolic_writeback_rebinds_offsets_and_storage() -> Result<()> {
+    let offset = Variable::new("offset", 0, 8);
+    let n = Variable::new("n", 2, 10);
+    let spec = InputSpec::new([n.dim()], DType::F32, Device::Cuda);
+    let mut jit = SymbolicJit::new([spec], |[x], b| {
+        let mut part = x.shrink_symbolic(&[(offset.dim(), offset.dim() + 2)], b)?;
+        part.try_assign(&(&part + 1.))?;
+        Ok([])
+    });
+    let a = Tensor::zeros([8]).to(Device::Cuda).materialize()?;
+    for i in [1, 5, 1] {
+        jit.run_with([&a], &Bindings::new([offset.bind(i)?])?)?;
+    }
+    assert_eq!(a.to_vec()?, [0., 2., 2., 0., 0., 1., 1., 0.]);
+    let b = Tensor::ones([8]).to(Device::Cuda).materialize()?;
+    jit.run_with([&b], &Bindings::new([offset.bind(1)?])?)?;
+    assert_eq!(b.to_vec()?, [1., 2., 2., 1., 1., 1., 1., 1.]);
+    assert!(
+        jit.run_with([&b], &Bindings::new([offset.bind(7)?])?)
+            .is_err()
+    );
+    assert_eq!(jit.specializations(), 2);
+    Ok(())
+}
