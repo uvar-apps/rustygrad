@@ -28,7 +28,9 @@ pub struct LambOptions {
     pub adam: bool,
 }
 
-trait Rule: Clone {
+/// Optimizer math shared by ordinary and compiled steps.
+pub trait Rule: Clone {
+    fn state_len(&self) -> usize;
     fn begin(&mut self, powers: &mut [f32; 2], param: &Tensor) -> Tensor;
     fn delta(
         &self,
@@ -49,6 +51,9 @@ fn trust(p: &Tensor, g: &Tensor, coef: f32, decay: f32) -> Tensor {
 }
 
 impl Rule for LarsOptions {
+    fn state_len(&self) -> usize {
+        usize::from(self.momentum != 0.)
+    }
     fn begin(&mut self, _: &mut [f32; 2], param: &Tensor) -> Tensor {
         assert!(self.lr >= 0. && self.momentum >= 0.);
         param.float().scalar(self.lr)
@@ -77,7 +82,7 @@ impl Rule for LarsOptions {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| p.float().zeros_like());
-            let v = (self.momentum * prev + &g).float().materialize()?;
+            let v = (self.momentum * prev + &g).float().contiguous();
             g = if self.nesterov {
                 g + self.momentum * &v
             } else {
@@ -110,6 +115,9 @@ impl Rule for LarsOptions {
 }
 
 impl Rule for LambOptions {
+    fn state_len(&self) -> usize {
+        2
+    }
     fn begin(&mut self, powers: &mut [f32; 2], param: &Tensor) -> Tensor {
         assert!(self.lr >= 0. && self.weight_decay >= 0.);
         for (power, beta) in powers.iter_mut().zip(self.betas) {
@@ -129,10 +137,10 @@ impl Rule for LambOptions {
         if state.is_empty() {
             *state = vec![p.float().zeros_like(); 2];
         }
-        let m = (&state[0] * b1 + g * (1. - b1)).float().materialize()?;
+        let m = (&state[0] * b1 + g * (1. - b1)).float().contiguous();
         let v = (&state[1] * b2 + g.square() * (1. - b2))
             .float()
-            .materialize()?;
+            .contiguous();
         let mut up =
             (&m / correction.select(0, 0)) / ((&v / correction.select(0, 1)).sqrt() + self.eps);
         if self.weight_decay != 0. {
@@ -237,6 +245,9 @@ impl<R: Rule> Optimizer for Optim<R> {
                 deltas[i].clone()
             };
             updated.push((p.detach() - delta.cast(p.dtype())).materialize()?);
+        }
+        for moment in state.iter_mut().flatten() {
+            *moment = moment.materialize()?;
         }
         self.powers = powers;
         self.state = state;
@@ -385,5 +396,143 @@ impl Optimizer for OptimizerGroup {
             params = rest;
         }
         Ok(())
+    }
+}
+
+/// A compiled forward, backward and optimizer update. Model parameters and
+/// optimizer buffers are explicit graph arguments. Replay replaces them with
+/// fresh leaves only after every output has executed successfully.
+pub struct TrainStep<R, const N: usize> {
+    program: crate::Compiled,
+    params: Vec<Tensor>,
+    moments: Vec<Tensor>,
+    rule: R,
+    powers: [f32; 2],
+}
+
+impl<R: Rule> Optim<R> {
+    pub fn capture<const N: usize>(
+        &self,
+        examples: [&Tensor; N],
+        params: &[&Tensor],
+        loss: impl FnOnce([Tensor; N], &[Tensor]) -> Result<Tensor>,
+    ) -> Result<TrainStep<R, N>> {
+        let first = params.first().ok_or("missing training parameters")?;
+        if !self.ids.is_empty() && self.ids.iter().copied().ne(params.iter().map(|p| p.0.id)) {
+            return Err("optimizer parameter sequence changed".into());
+        }
+        if params
+            .iter()
+            .any(|p| !p.is_param() || p.device() != first.device() || p.shards().is_some())
+        {
+            return Err("compiled training expects single-device trainable parameters".into());
+        }
+        let mut specs: Vec<_> = examples.iter().map(|&t| t.clone()).collect();
+        let inputs = std::array::from_fn(|i| examples[i].as_param(i));
+        let weights: Vec<_> = params
+            .iter()
+            .enumerate()
+            .map(|(i, t)| t.as_param(N + i))
+            .collect();
+        specs.extend(weights.iter().cloned());
+        let loss = loss(inputs, &weights)?;
+        if loss.ndim() != 0 || !loss.is_floating_point() {
+            return Err("expected a floating point scalar loss".into());
+        }
+        let grads = loss.backward();
+        let gs: Vec<_> = weights
+            .iter()
+            .map(|p| {
+                grads
+                    .get(p)
+                    .map(Tensor::detach)
+                    .ok_or("missing parameter gradient")
+            })
+            .collect::<std::result::Result<_, _>>()?;
+        let ps: Vec<_> = weights.iter().map(Tensor::detach).collect();
+        let (ps, gs) = if self.fused {
+            (vec![flatten(&ps)], vec![flatten(&gs)])
+        } else {
+            (ps, gs)
+        };
+        let mut rule = self.rule.clone();
+        let correction = rule
+            .begin(&mut self.powers.clone(), first)
+            .as_param(specs.len());
+        specs.push(correction.clone());
+        let mut moments = vec![];
+        let mut new_moments = vec![];
+        let mut deltas = vec![];
+        if !self.state.is_empty() && self.state.len() != ps.len() {
+            return Err("fusion settings changed".into());
+        }
+        for (i, (p, g)) in ps.iter().zip(gs).enumerate() {
+            let mut state = vec![];
+            for j in 0..rule.state_len() {
+                let value = match self.state.get(i) {
+                    None => p.float().zeros_like(),
+                    Some(current) => current.get(j).ok_or("state size changed")?.clone(),
+                };
+                let slot = value.as_param(specs.len());
+                specs.push(slot.clone());
+                state.push(slot);
+                moments.push(value.materialize()?);
+            }
+            deltas.push(rule.delta(p, &g, &mut state, &correction)?);
+            new_moments.extend(state);
+        }
+        if moments.len() != new_moments.len() {
+            return Err("unstable optimizer state count".into());
+        }
+        if self.fused {
+            deltas[0] = deltas[0].contiguous();
+        }
+        let mut outputs = vec![loss];
+        let mut offset = 0;
+        for (i, p) in weights.iter().enumerate() {
+            let delta = if self.fused {
+                let part = deltas[0].narrow(0, offset, p.numel()).reshape(p.shape());
+                offset += p.numel();
+                part
+            } else {
+                deltas[i].clone()
+            };
+            outputs.push(p.detach() - delta.cast(p.dtype()));
+        }
+        outputs.extend(new_moments);
+        let program = Tensor::compile(crate::Export::from_params(&specs, outputs))?;
+        let params = params
+            .iter()
+            .map(|p| p.materialize())
+            .collect::<Result<_>>()?;
+        Ok(TrainStep {
+            program,
+            params,
+            moments,
+            rule,
+            powers: self.powers,
+        })
+    }
+}
+
+impl<R: Rule, const N: usize> TrainStep<R, N> {
+    pub fn parameters(&self) -> &[Tensor] {
+        &self.params
+    }
+    pub fn step(&mut self, inputs: [&Tensor; N]) -> Result<Tensor> {
+        let mut powers = self.powers;
+        let correction = self.rule.begin(&mut powers, &self.params[0]);
+        let args: Vec<_> = inputs
+            .into_iter()
+            .chain(&self.params)
+            .chain([&correction])
+            .chain(&self.moments)
+            .collect();
+        let mut results = Tensor::run(&self.program, &args)?.into_iter();
+        let loss = results.next().unwrap();
+        self.params = results.by_ref().take(self.params.len()).collect();
+        self.moments = results.collect();
+        self.powers = powers;
+        Ok(loss)
     }
 }

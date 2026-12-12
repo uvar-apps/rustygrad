@@ -440,3 +440,39 @@ fn bounded_replay_unifies_dimensions() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn compiled_training_steps_match_eager_updates() -> Result<()> {
+    use rustygrad::nn::{AdamW, Linear};
+    for dev in devices() {
+        for fused in [false, true] {
+            let mut opt = AdamW::new(0.03);
+            opt.fused = fused;
+            let mut layer = Linear::new(3, 2, true, dev, &mut rustygrad::Generator::new(7));
+            let x = Tensor::from([[0.1, 1., 2.], [-1., -0.2, 4.]]).to(dev);
+            for _ in 0..2 {
+                let grads = layer.forward(&x).square().mean().backward();
+                opt.step(layer.parameters(), &grads)?;
+            }
+            let mut train = opt.capture(
+                [&x],
+                &[&layer.weight, layer.bias.as_ref().unwrap()],
+                |[input], p| Ok(input.linear(&p[0].t(), Some(&p[1])).square().mean()),
+            )?;
+            assert!(train.step([&x.t()]).is_err());
+            for i in 1..=4 {
+                let input = &x + i as f32 * 0.2;
+                let loss = layer.forward(&input).square().mean();
+                let actual = train.step([&input])?;
+                assert!((loss.item()? - actual.item()?).abs() < 1e-5);
+                opt.step(layer.parameters(), &loss.backward())?;
+                for (a, b) in layer.parameters().zip(train.parameters()) {
+                    for (x, y) in a.to_vec()?.iter().zip(b.to_vec()?) {
+                        assert!((x - y).abs() < 1e-5);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

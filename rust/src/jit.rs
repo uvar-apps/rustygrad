@@ -156,6 +156,12 @@ impl Tensor {
 }
 
 impl Export {
+    pub(crate) fn from_params(params: &[Tensor], outputs: Vec<Tensor>) -> Self {
+        Self {
+            specs: params.iter().map(TensorSpec::from).collect(),
+            outputs,
+        }
+    }
     pub fn inputs(&self) -> &[TensorSpec] {
         &self.specs
     }
