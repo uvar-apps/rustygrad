@@ -181,12 +181,17 @@ impl Linear<Plan> {
         }
         let step = match &t.0.op {
             _ if t.is_realized() => Step::Fixed(t.buffer()?),
+            _ if t.0.shards.is_some() => {
+                let i = self.slot(&t.0.shards.as_ref().unwrap().gather(), slots)?;
+                slots.insert(t.0.id, i);
+                return Ok(i);
+            }
             Op::Param(i) => {
                 self.specs.get(*i).ok_or("invalid input slot")?.check(t)?;
                 return Ok(*i);
             }
             Op::Buffer => return Err("unbound buffer".into()),
-            Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
+            Op::Gather | Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
                 return self.slot(&t.0.src[0], slots);
             }
             Op::Copy => Step::Copy(self.slot(&t.0.src[0], slots)?, t.device()),

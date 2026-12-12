@@ -184,6 +184,14 @@ fn flatten(items: &[Tensor]) -> Tensor {
 
 impl<R: Rule> Optimizer for Optim<R> {
     fn update(&mut self, params: &mut [&mut Tensor], grads: &Gradients) -> Result<()> {
+        for buffer in params.iter().filter(|p| !p.is_param()) {
+            buffer.realize()?;
+        }
+        let mut params: Vec<_> = params
+            .iter_mut()
+            .filter(|p| p.is_param())
+            .map(|p| &mut **p)
+            .collect();
         let first = params.first().ok_or("no parameters")?;
         if !self.ids.is_empty() && self.ids.iter().copied().ne(params.iter().map(|p| p.0.id)) {
             return Err("parameter sequence changed outside optimizer".into());
@@ -365,7 +373,10 @@ impl Optimizer for OptimizerGroup {
         if self.0.iter().map(|(count, _)| count).sum::<usize>() != params.len() {
             return Err("incorrect group sizes".into());
         }
-        if params.iter().any(|p| grads.get(p).is_none()) {
+        if params
+            .iter()
+            .any(|p| p.is_param() && grads.get(p).is_none())
+        {
             return Err("missing parameter gradient".into());
         }
         for (n, opt) in &mut self.0 {

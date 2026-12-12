@@ -22,6 +22,7 @@ mod indexing;
 mod jit;
 mod linalg;
 mod movement;
+mod multi;
 pub mod nn;
 mod ops;
 mod rng;

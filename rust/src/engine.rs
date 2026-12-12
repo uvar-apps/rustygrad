@@ -7,7 +7,7 @@ use crate::tensor::{Binary, Op, Reduce, Unary, numel};
 use crate::{DType, Device, Result, Tensor, dtype::Scalar};
 
 pub(crate) enum Buffer {
-    Cpu(Vec<u8>),
+    Cpu(Rc<Vec<u8>>),
     #[cfg(feature = "cuda")]
     Cuda(cudarc::driver::CudaSlice<u8>),
 }
@@ -15,7 +15,7 @@ pub(crate) enum Buffer {
 impl Buffer {
     pub fn read(&self) -> Result<Vec<u8>> {
         match self {
-            Self::Cpu(data) => Ok(data.clone()),
+            Self::Cpu(data) => Ok(data.as_ref().clone()),
             #[cfg(feature = "cuda")]
             Self::Cuda(data) => Ok(data.stream().clone_dtoh(data)?),
         }
@@ -23,7 +23,7 @@ impl Buffer {
 
     pub(crate) fn copy_to(&self, device: Device) -> Result<Self> {
         match device {
-            Device::Cpu => Ok(Self::Cpu(self.read()?)),
+            Device::Cpu => Ok(Self::Cpu(Rc::new(self.read()?))),
             #[cfg(feature = "cuda")]
             Device::Cuda => {
                 let Self::Cpu(data) = self else {
@@ -41,6 +41,8 @@ impl Tensor {
             return Ok(buffer.clone());
         }
         let buffer = match self.0.op {
+            _ if self.0.shards.is_some() => self.0.shards.as_ref().unwrap().gather().buffer()?,
+            Op::Gather => self.0.src[0].buffer()?,
             Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
                 self.0.src[0].buffer()?
             }
@@ -276,7 +278,7 @@ impl Program {
 
     pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
         Ok(Rc::new(match self {
-            Self::Cpu(kernel) => Buffer::Cpu(kernel.run_cpu(inputs)),
+            Self::Cpu(kernel) => Buffer::Cpu(Rc::new(kernel.run_cpu(inputs))),
             Self::Custom(kernel, size) => {
                 let bytes: Vec<_> = inputs
                     .iter()
@@ -288,7 +290,7 @@ impl Program {
                     .collect();
                 let mut output = vec![0; *size];
                 kernel.cpu(&bytes, &mut output)?;
-                Buffer::Cpu(output)
+                Buffer::Cpu(Rc::new(output))
             }
             #[cfg(feature = "cuda")]
             Self::Cuda(program) => Buffer::Cuda(program.run(inputs)?),
@@ -331,17 +333,20 @@ impl Kernel {
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
             Op::Buffer
+            | Op::Shard(..)
             | Op::Param(_)
             | Op::Custom(_)
             | Op::Contiguous
             | Op::Reduce(..)
             | Op::Copy
             | Op::Bitcast => ctx.load(t, index),
-            _ if t.is_realized() || ctx.staged.contains(&t.0.id) => ctx.load(t, index),
+            _ if t.0.shards.is_some() || t.is_realized() || ctx.staged.contains(&t.0.id) => {
+                ctx.load(t, index)
+            }
             Op::Const(c) => Instr::Const(*c),
             Op::Arange => Instr::Index(index),
             Op::Cast => Instr::Cast(self.emit(&src[0], index, ctx)),
-            Op::Reshape | Op::Detach | Op::ContiguousBackward => {
+            Op::Gather | Op::Reshape | Op::Detach | Op::ContiguousBackward => {
                 return self.emit(&src[0], index, ctx);
             }
             Op::Pad(_) if src[0].numel() == 0 => Instr::Const(t.dtype().cast(Scalar::Int(0))),

@@ -109,7 +109,8 @@ impl Tensor {
             }
             Op::Flip(axes) => g.apply(Op::Flip(axes.clone()), g.shape().to_vec()),
             Op::Cast => g.cast(x.dtype()),
-            Op::Copy => g.to(x.device()),
+            Op::Copy | Op::Shard(..) => g.to(x.device()),
+            Op::Gather => g.shard_like(x),
             Op::Contiguous => g.clone(),
             Op::ContiguousBackward => g.contiguous(),
             Op::Reshape => g.reshape(x.shape()),

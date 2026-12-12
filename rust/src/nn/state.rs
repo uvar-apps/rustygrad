@@ -308,7 +308,11 @@ pub fn load_state_dict(model: &mut impl State, state: &StateDict, strict: bool) 
         {
             return Err(format!("shape mismatch for {name}").into());
         }
-        let replacement = value.reshape(p.shape()).to(p.device()).materialize()?;
+        let replacement = value
+            .reshape(p.shape())
+            .shard_like(p)
+            .materialize()?
+            .is_param_(p.is_param());
         updates.push((p, replacement));
     }
     let count = updates.len();

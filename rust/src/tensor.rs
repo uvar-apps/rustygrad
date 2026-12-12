@@ -55,6 +55,8 @@ impl Reduce {
 pub(crate) enum Op {
     Buffer,
     Param(usize),
+    Shard(Vec<Device>, Option<usize>),
+    Gather,
     Custom(Rc<dyn crate::CustomKernel>),
     Const(Scalar),
     Cast,
@@ -85,11 +87,12 @@ pub(crate) struct UOp {
     pub device: Device,
     pub dtype: DType,
     pub buffer: OnceCell<Rc<Buffer>>,
+    pub shards: Option<crate::multi::Shards>,
 }
 
 /// An immutable handle to a lazy operation. Clones share the graph and storage.
 #[derive(Clone)]
-pub struct Tensor(pub(crate) Rc<UOp>);
+pub struct Tensor(pub(crate) Rc<UOp>, pub(crate) bool);
 
 impl std::fmt::Debug for Tensor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -147,15 +150,20 @@ impl Tensor {
     ) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         numel(&shape);
-        Self(Rc::new(UOp {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            op,
-            src,
-            shape,
-            device,
-            dtype,
-            buffer: OnceCell::new(),
-        }))
+        let shards = crate::multi::distribute(&op, &src, &shape, dtype);
+        Self(
+            Rc::new(UOp {
+                shards,
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                op,
+                src,
+                shape,
+                device,
+                dtype,
+                buffer: OnceCell::new(),
+            }),
+            true,
+        )
     }
 
     pub(crate) fn apply(&self, op: Op, shape: Vec<usize>) -> Self {
@@ -184,6 +192,12 @@ impl Tensor {
     }
 
     pub fn from_bytes(bytes: Vec<u8>, shape: impl AsRef<[usize]>, dtype: DType) -> Self {
+        Self::from_blob(Rc::new(bytes), shape, dtype)
+    }
+
+    /// Share an external CPU allocation without copying. Rust retains its owner
+    /// for the entire lifetime of the graph and any compiled replay.
+    pub fn from_blob(bytes: Rc<Vec<u8>>, shape: impl AsRef<[usize]>, dtype: DType) -> Self {
         let expected = numel(shape.as_ref())
             .checked_mul(dtype.itemsize())
             .expect("byte size overflow");
@@ -338,6 +352,12 @@ impl Tensor {
     }
 
     pub fn to(&self, device: Device) -> Self {
+        if self.0.shards.is_some() {
+            return self
+                .apply(Op::Gather, self.shape().to_vec())
+                .to(device)
+                .is_param_(self.is_param());
+        }
         if device == self.device() {
             return self.clone();
         }
@@ -348,6 +368,7 @@ impl Tensor {
             device,
             self.dtype(),
         )
+        .is_param_(self.is_param())
     }
 
     pub fn detach(&self) -> Self {
@@ -363,12 +384,13 @@ impl Tensor {
     /// Return a new leaf sharing the realized buffer, releasing history when
     /// the original graph is dropped. Useful at optimizer step boundaries.
     pub fn materialize(&self) -> Result<Self> {
-        Ok(Self::from_buffer(
+        let leaf = Self::from_buffer(
             self.buffer()?,
             self.0.shape.clone(),
             self.device(),
             self.dtype(),
-        ))
+        );
+        Ok(leaf.shard_like(self).is_param_(self.is_param()))
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
@@ -853,7 +875,7 @@ impl Tensor {
     /// Rust handles share immutable graphs. A replacement affects this handle only.
     pub fn replace(&mut self, value: &Self) -> &mut Self {
         assert_eq!(self.shape(), value.shape());
-        *self = value.clone();
+        self.0 = value.0.clone();
         self
     }
     pub fn assign(&mut self, value: &Self) -> &mut Self {
@@ -870,6 +892,23 @@ impl Tensor {
     }
     pub fn empty_like(&self) -> Self {
         Self::empty(self.shape(), self.dtype(), self.device())
+    }
+    pub fn is_param(&self) -> bool {
+        self.1
+    }
+    pub fn is_param_(mut self, value: bool) -> Self {
+        self.1 = value;
+        self
+    }
+    pub fn clone_to(&self, device: Device) -> Self {
+        self.to(device).contiguous().is_param_(self.is_param())
+    }
+    /// Largest possible dimensions for this concrete graph.
+    pub fn max_shape(&self) -> &[usize] {
+        self.shape()
+    }
+    pub fn max_numel(&self) -> usize {
+        numel(self.max_shape())
     }
     pub fn const_like(&self, value: f32) -> Self {
         self.full_like(value)

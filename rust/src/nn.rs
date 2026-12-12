@@ -127,9 +127,9 @@ impl BatchNorm {
         Self {
             weight: Tensor::ones([channels]).to(device),
             bias: Tensor::zeros([channels]).to(device),
-            running_mean: Tensor::zeros([channels]).to(device),
-            running_var: Tensor::ones([channels]).to(device),
-            num_batches_tracked: Tensor::from_slice(&[0i64], []).to(device),
+            running_mean: Tensor::zeros([channels]).to(device).is_param_(false),
+            running_var: Tensor::ones([channels]).to(device).is_param_(false),
+            num_batches_tracked: Tensor::from_slice(&[0i64], []).to(device).is_param_(false),
             affine: true,
             track_running_stats: true,
             eps: 1e-5,
@@ -161,9 +161,9 @@ impl BatchNorm {
                     .materialize()?;
                 let count = (&self.num_batches_tracked + self.num_batches_tracked.scalar(1.))
                     .materialize()?;
-                self.num_batches_tracked = count;
-                self.running_mean = new_mean;
-                self.running_var = new_var;
+                self.num_batches_tracked = count.is_param_(false);
+                self.running_mean = new_mean.is_param_(false);
+                self.running_var = new_var.is_param_(false);
             }
             (mean, var)
         } else {
