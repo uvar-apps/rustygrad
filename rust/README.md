@@ -1,6 +1,6 @@
 # rustygrad
 
-The native Rust crate in this checkout supports lazy tensor computation, gradients, training and inference. It runs independently of Python. **The repository port is incomplete.** See [compatibility and gaps](COMPATIBILITY.md) for the limits of each subsystem and [the generated inventory](COVERAGE.md) for public name comparisons.
+The native Rust crate in this checkout supports lazy tensor computation, gradients, training and inference. It runs independently of Python. **The repository port is incomplete.** See [compatibility and gaps](COMPATIBILITY.md) for the limits of each subsystem, [validation](VALIDATION.md) for the measured results and [the generated inventory](COVERAGE.md) for public name comparisons.
 
 Run commands from the repository root. The default CPU backend interprets tensor operations in Rust. Optional Cargo features enable native compilation and hardware backends.
 
