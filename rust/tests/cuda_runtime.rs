@@ -449,3 +449,38 @@ fn compiler_cache_reuses_ptx_across_processes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "runs all 289 scalar cast pairs against this checkout of tinygrad on CUDA"]
+fn live_cuda_cast_matrix() -> Result<()> {
+    let output = std::process::Command::new("python")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .args(["-m", "rust.tests.cuda_casts"])
+        .args(DType::ALL.map(|dt| format!("{dt:?}").to_lowercase()))
+        .env("DEV", "CUDA")
+        .env("DEBUG", "0")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let values = Tensor::from([
+        0., 0.125, 0.25, 0.4, 0.75, 1., 2., 3., 5., 7., 11., 14., 25., 31., 57., 100.,
+    ]);
+    for dev in [Device::Cuda, "CUDA:PTX".parse::<Target>()?.device()] {
+        let mut expected = output.stdout.as_slice();
+        let input = values.to(dev).materialize()?;
+        for source in DType::ALL {
+            let data = input.cast(source).materialize()?;
+            for destination in DType::ALL {
+                let result = data.cast(destination).to_bytes()?;
+                let (reference, rest) = expected.split_at(values.numel() * destination.itemsize());
+                assert_eq!(result, reference, "{dev:?}: {source:?} to {destination:?}");
+                expected = rest;
+            }
+        }
+        assert!(expected.is_empty());
+    }
+    Ok(())
+}
