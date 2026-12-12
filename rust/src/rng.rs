@@ -2,7 +2,7 @@
 //! tinygrad/codegen/decomp/op.py.
 use crate::{Tensor, tensor::numel};
 
-fn threefry([a, b]: [u32; 2], [lo, hi]: [u32; 2]) -> [u32; 2] {
+pub(crate) fn threefry([a, b]: [u32; 2], [lo, hi]: [u32; 2]) -> [u32; 2] {
     let keys = [hi, lo ^ hi ^ 0x1bd11bda, lo];
     let mut x = a.wrapping_add(lo);
     let mut y = b.wrapping_add(hi);
@@ -139,5 +139,50 @@ impl Tensor {
         } else {
             idx
         }
+    }
+}
+
+impl Tensor {
+    pub fn threefry(&self, seed: &Self) -> Self {
+        assert_eq!(self.dtype(), crate::DType::U64);
+        assert_eq!(seed.dtype(), crate::DType::U64);
+        self.binary(seed, crate::tensor::Binary::Threefry)
+    }
+
+    /// A counter-based, stateless stream in the same low-half, high-half order
+    /// as Tensor.random_bits. The key and counter each contain two uint32 words.
+    pub fn random_bits(key: &Self, counter: &Self, count: usize) -> Self {
+        use crate::{
+            DType::{U32, U64},
+            dtype::Scalar,
+        };
+        for t in [key, counter] {
+            assert_eq!(t.shape(), [2]);
+            assert_eq!(t.dtype(), U32);
+        }
+        assert_eq!(key.device(), counter.device());
+        if count == 0 {
+            return counter.narrow(0, 0, 0);
+        }
+        let pack = |t: &Self| t.bitcast(U64).reshape([]);
+        let mut parts = vec![];
+        let mut offset = 0;
+        while offset < count {
+            let n = (count - offset).min(u32::MAX as usize);
+            let half = n.div_ceil(2);
+            let low = Self::indices(half, key.device()).cast(U64);
+            let high = &low + low.constant(Scalar::Int(half as i128));
+            let counts = low.bitwise_or(&high.lshift(&low.scalar(32.)));
+            let k =
+                (pack(counter) + low.constant(Scalar::Int(offset as i128))).threefry(&pack(key));
+            let bits = counts.threefry(&k);
+            let words = Self::cat(
+                &[&bits.cast(U32), &bits.rshift(&low.scalar(32.)).cast(U32)],
+                0,
+            );
+            parts.push(words.narrow(0, 0, n));
+            offset += n;
+        }
+        Self::cat(&parts.iter().collect::<Vec<_>>(), 0)
     }
 }

@@ -184,3 +184,64 @@ for a in dtypes.all:
     }
     Ok(())
 }
+
+#[test]
+fn random_bits_and_integer_extremes() -> rustygrad::Result<()> {
+    for dev in [
+        Device::Cpu,
+        #[cfg(feature = "cuda")]
+        Device::Cuda,
+    ] {
+        let key = Tensor::from_slice(&[42u32, 123], [2]).to(dev);
+        let counter = Tensor::from_slice(&[900u32, 1], [2]).to(dev);
+        let bits = Tensor::random_bits(&key, &counter, 9);
+        assert_eq!(
+            bits.to_vec_as::<u32>()?,
+            [
+                391165612, 165171774, 1846282750, 3347467169, 1534629504, 1916639722, 1853934916,
+                3640496097, 3442122890
+            ]
+        );
+        let x = Tensor::from_slice(&[u64::MAX, 10000001], [2]).to(dev);
+        let y = Tensor::from_slice(&[64u64, 3], [2]).to(dev);
+        assert_eq!(
+            x.pow(&y).to_vec_as::<u64>()?,
+            [1, 10000001u64.wrapping_pow(3)]
+        );
+        assert_eq!(x.rshift(&y).to_vec_as::<u64>()?, [0, 1250000]);
+        let min = Tensor::from_slice(&[i64::MIN], []).to(dev);
+        let neg = Tensor::from_slice(&[-1i64], []).to(dev);
+        assert_eq!(min.trunc_div(&neg).to_vec_as::<i64>()?, [i64::MIN]);
+        assert_eq!(min.minimum(&neg).to_vec_as::<i64>()?, [i64::MIN]);
+    }
+    Ok(())
+}
+
+#[test]
+fn keccak_messages_and_jit() -> Result<()> {
+    use rustygrad::Keccak;
+    let hex = |t: &Tensor| -> Result<String> {
+        Ok(t.to_bytes()?.iter().map(|b| format!("{b:02x}")).collect())
+    };
+    for device in devices() {
+        let x = Tensor::from_slice(b"abc", [3]).to(device);
+        let jit = TinyJit::capture([&x], |[a]| Ok([a.keccak(Keccak::Sha3_256)]))?;
+        let [digest] = jit.run([&x])?;
+        assert_eq!(
+            hex(&digest)?,
+            "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+        );
+        let x135 = Tensor::arange(135).cast(U8).to(device);
+        assert_eq!(
+            hex(&x135.keccak(Keccak::Sha3_256))?,
+            "fded8fd9d6551c601eeb3b7c6bc5e5cfd8aad1d015b7e9aaa9c9b9475231d5e2"
+        );
+        let empty = Tensor::zeros([2, 0]).cast(U8).to(device);
+        assert_eq!(
+            hex(&empty.keccak(Keccak::Sha3_256))?,
+            "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a".repeat(2)
+        );
+        assert_eq!(hex(&x.hash())?, "48dd63adb30a6701316bc52e27ccb404");
+    }
+    Ok(())
+}

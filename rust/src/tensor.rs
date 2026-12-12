@@ -31,6 +31,7 @@ pub(crate) enum Binary {
     TruncDiv,
     TruncMod,
     Pow,
+    Threefry,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +54,7 @@ impl Reduce {
 #[derive(Debug)]
 pub(crate) enum Op {
     Buffer,
+    Custom(Rc<dyn crate::CustomKernel>),
     Const(Scalar),
     Cast,
     Bitcast,
@@ -876,5 +878,25 @@ impl Tensor {
     }
     pub fn uand(&self, values: &[&Self]) -> Self {
         values.iter().fold(self.clone(), |a, &b| a.bitwise_and(b))
+    }
+}
+
+impl Tensor {
+    /// Insert a device kernel into the graph. Inputs must share a device.
+    pub fn custom_kernel(
+        inputs: &[&Self],
+        shape: impl AsRef<[usize]>,
+        dtype: DType,
+        kernel: impl crate::CustomKernel + 'static,
+    ) -> Self {
+        let device = inputs[0].device();
+        assert!(inputs.iter().all(|t| t.device() == device));
+        Self::new(
+            Op::Custom(Rc::new(kernel)),
+            inputs.iter().copied().cloned().collect(),
+            shape.as_ref().to_vec(),
+            device,
+            dtype,
+        )
     }
 }

@@ -214,12 +214,24 @@ impl Lowering {
 
 pub(crate) enum Program {
     Cpu(Kernel),
+    Custom(Rc<dyn crate::CustomKernel>, usize),
     #[cfg(feature = "cuda")]
     Cuda(crate::cuda::Program),
 }
 
 impl Program {
     pub fn lower(t: &Tensor) -> Result<(Self, Vec<Tensor>)> {
+        if let Op::Custom(kernel) = &t.0.op {
+            let program = match t.device() {
+                Device::Cpu => Self::Custom(kernel.clone(), t.nbytes()),
+                #[cfg(feature = "cuda")]
+                Device::Cuda => {
+                    let (src, threads) = kernel.cuda(&t.0.src, t)?;
+                    Self::Cuda(crate::cuda::Program::custom(src, threads, t.nbytes())?)
+                }
+            };
+            return Ok((program, t.0.src.clone()));
+        }
         let (kernel, inputs) = Kernel::lower(t);
         let program = match t.device() {
             Device::Cpu => Self::Cpu(kernel),
@@ -232,6 +244,19 @@ impl Program {
     pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
         Ok(Rc::new(match self {
             Self::Cpu(kernel) => Buffer::Cpu(kernel.run_cpu(inputs)),
+            Self::Custom(kernel, size) => {
+                let bytes: Vec<_> = inputs
+                    .iter()
+                    .map(|b| match b.as_ref() {
+                        Buffer::Cpu(v) => v.as_slice(),
+                        #[cfg(feature = "cuda")]
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                let mut output = vec![0; *size];
+                kernel.cpu(&bytes, &mut output)?;
+                Buffer::Cpu(output)
+            }
             #[cfg(feature = "cuda")]
             Self::Cuda(program) => Buffer::Cuda(program.run(inputs)?),
         }))
@@ -272,9 +297,12 @@ impl Kernel {
         let src = &t.0.src;
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
-            Op::Buffer | Op::Contiguous | Op::Reduce(..) | Op::Copy | Op::Bitcast => {
-                ctx.load(t, index)
-            }
+            Op::Buffer
+            | Op::Custom(_)
+            | Op::Contiguous
+            | Op::Reduce(..)
+            | Op::Copy
+            | Op::Bitcast => ctx.load(t, index),
             _ if t.is_realized() || ctx.staged.contains(&t.0.id) => ctx.load(t, index),
             Op::Const(c) => Instr::Const(*c),
             Op::Arange => Instr::Index(index),
@@ -445,7 +473,33 @@ fn eval_binary(op: Binary, a: Scalar, b: Scalar) -> Scalar {
             Shr => x >> y.clamp(0, 64),
             TruncDiv => x.checked_div(y).unwrap_or(0),
             TruncMod => x.checked_rem(y).unwrap_or(x),
-            Pow => x.wrapping_pow(y as u32),
+            Threefry => {
+                let [lo, hi] = crate::rng::threefry(
+                    [x as u32, (x >> 32) as u32],
+                    [y as u32, (y >> 32) as u32],
+                );
+                lo as i128 | ((hi as i128) << 32)
+            }
+            Pow if y < 0 => {
+                if x == 1 {
+                    1
+                } else if x == -1 {
+                    1 - 2 * (y & 1)
+                } else {
+                    0
+                }
+            }
+            Pow => {
+                let (mut a, mut b, mut res) = (x, y, 1i128);
+                while b != 0 {
+                    if b & 1 != 0 {
+                        res = res.wrapping_mul(a);
+                    }
+                    a = a.wrapping_mul(a);
+                    b >>= 1;
+                }
+                res
+            }
         }),
         (Float(x), Float(y)) => Float(match op {
             Add => x + y,

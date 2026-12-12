@@ -126,9 +126,19 @@ fn binary(op: Binary, dt: DType, a: &str, b: &str) -> String {
         Or => format!("{a} | {b}"),
         Xor => format!("{a} ^ {b}"),
         Shl => format!("(unsigned long long){b} < 64 ? (unsigned long long){a} << {b} : 0"),
+        Shr if dt.is_unsigned() => format!("{b} >= 64 ? 0ULL : ((unsigned long long){a} >> {b})"),
         Shr => format!("{b} < 0 ? {a} : ({b} >= 64 ? ((long long){a} >> 63) : ({a} >> {b}))"),
+        TruncDiv if !dt.is_unsigned() => {
+            format!("{b} == 0 ? 0 : ({b} == -1 ? 0ULL - (unsigned long long){a} : {a} / {b})")
+        }
+        TruncMod if !dt.is_unsigned() => format!("{b} == 0 ? {a} : ({b} == -1 ? 0 : {a} % {b})"),
         TruncDiv => format!("{b} == 0 ? 0 : ({a} / {b})"),
         TruncMod => format!("{b} == 0 ? {a} : ({a} % {b})"),
+        Threefry => format!("threefry({a}, {b})"),
+        Pow if dt.is_int() && !dt.is_unsigned() => {
+            format!("{b}<0 ? ({a}==1 ? 1 : ({a}==-1 ? 1-2*({b}&1) : 0)) : intpow({a}, {b})")
+        }
+        Pow if dt.is_int() => format!("intpow({a}, {b})"),
         Pow => format!("pow{suffix}({a}, {b})"),
     }
 }
@@ -173,6 +183,13 @@ fn render(kernel: &Kernel, parallel: bool, inputs: &[Tensor]) -> String {
     let dt = kernel.dtype;
     let ty = value_type(dt);
     let mut src = String::new();
+    if kernel
+        .code
+        .iter()
+        .any(|(_, i)| matches!(i, Instr::Binary(Binary::Threefry | Binary::Pow, ..)))
+    {
+        src.push_str(include_str!("integer.cuh"));
+    }
     if kernel.code.iter().any(|(dt, _)| dt.compact().is_some()) || dt.compact().is_some() {
         src.push_str(include_str!("compact.cuh"));
     }
@@ -284,6 +301,24 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    pub fn custom(src: String, threads: usize, size: usize) -> Result<Self> {
+        if size == 0 {
+            return Ok(Self { launch: None, size });
+        }
+        if threads == 0 {
+            return Err("custom kernel needs a nonempty launch".into());
+        }
+        let cfg = LaunchConfig {
+            grid_dim: (u32::try_from(threads)?.div_ceil(128), 1, 1),
+            block_dim: (128, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        Ok(Self {
+            launch: Some((compile(src)?, cfg)),
+            size,
+        })
+    }
+
     pub fn new(kernel: &Kernel, inputs: &[Tensor]) -> Result<Self> {
         if kernel.size == 0 {
             return Ok(Self {
@@ -313,7 +348,7 @@ impl Program {
         let Some((func, cfg)) = &self.launch else {
             return Ok(stream.null()?);
         };
-        // SAFETY: each gid writes one element of the compiled storage type.
+        // SAFETY: generated and custom kernels must initialize the full output.
         let mut out = unsafe { stream.alloc::<u8>(self.size)? };
         let mut args = stream.launch_builder(func);
         args.arg(&mut out);
@@ -323,8 +358,8 @@ impl Program {
             };
             args.arg(data);
         }
-        // SAFETY: render uses this same ordered list of typed buffers, with a
-        // distinct output. All kernel indices derive from checked tensor shapes.
+        // SAFETY: generated code uses the checked shapes and buffer order.
+        // Custom kernels uphold the equivalent CustomKernel contract.
         unsafe {
             args.launch(*cfg)?;
         }

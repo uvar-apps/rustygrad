@@ -13,7 +13,9 @@ mod autograd;
 mod conv;
 #[cfg(feature = "cuda")]
 mod cuda;
+mod custom;
 mod dtype;
+pub use custom::{CustomKernel, Keccak};
 mod engine;
 mod formula;
 mod indexing;

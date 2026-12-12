@@ -95,6 +95,16 @@ impl Tensor {
         };
         let dx = match &self.0.op {
             Op::Buffer | Op::Const(_) | Op::Detach | Op::Bitcast | Op::Arange => return,
+            Op::Custom(kernel) => {
+                let derivatives = kernel.backward(&self.0.src, g);
+                assert_eq!(derivatives.len(), self.0.src.len());
+                for (t, dx) in self.0.src.iter().zip(derivatives) {
+                    if let Some(value) = dx {
+                        grads.add(t, value);
+                    }
+                }
+                return;
+            }
             Op::Flip(axes) => g.apply(Op::Flip(axes.clone()), g.shape().to_vec()),
             Op::Cast => g.cast(x.dtype()),
             Op::Copy => g.to(x.device()),
@@ -161,6 +171,7 @@ impl Tensor {
                     }
                     Binary::Less
                     | Binary::Equal
+                    | Binary::Threefry
                     | Binary::And
                     | Binary::Or
                     | Binary::Xor

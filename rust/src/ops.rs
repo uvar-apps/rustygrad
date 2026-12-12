@@ -79,12 +79,6 @@ impl Tensor {
         adjust.where_cond(&(&r + rhs), &r)
     }
     pub fn pow(&self, rhs: &Self) -> Self {
-        if !self.dtype().promote(rhs.dtype()).is_float() {
-            return self
-                .float()
-                .binary(&rhs.float(), Binary::Pow)
-                .cast(self.dtype().promote(rhs.dtype()));
-        }
         self.binary(rhs, Binary::Pow)
     }
     pub fn powf(&self, exp: f32) -> Self {
