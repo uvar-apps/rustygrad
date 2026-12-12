@@ -13,7 +13,7 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-fn command(cmd: &mut Command) -> Result<Vec<u8>> {
+pub(super) fn command(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd
         .output()
         .map_err(|e| format!("could not run {:?}: {e}", cmd.get_program()))?;
@@ -28,7 +28,7 @@ fn command(cmd: &mut Command) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn toolkit(name: &str) -> Command {
+pub(super) fn toolkit(name: &str) -> Command {
     Command::new(std::env::var_os("CUDA_PATH").map_or_else(
         || PathBuf::from(name),
         |p| PathBuf::from(p).join("bin").join(name),
@@ -114,12 +114,15 @@ impl Target {
         Ok(format!("sm_{major}{minor}"))
     }
     pub fn compile_cuda(self, src: &str) -> Result<String> {
-        let renderer = if self.renderer == Renderer::Ptx {
+        self.cuda_compiler().compile(&self.arch()?, src)
+    }
+
+    fn cuda_compiler(self) -> Renderer {
+        if self.renderer == Renderer::Ptx {
             Renderer::Nvrtc
         } else {
             self.renderer
-        };
-        renderer.compile(&self.arch()?, src)
+        }
     }
 
     pub fn specialize_ptx(self, src: &str) -> Result<String> {
@@ -266,9 +269,9 @@ pub(super) fn compile(target: Target, src: Source) -> Result<CudaFunction> {
             if debug >= 4 {
                 eprintln!("{s}");
             }
-            target.compile_cuda(s)?
+            target.cuda_compiler().compile_cached(&target.arch()?, s)?
         }
-        Source::Ptx(s) => target.specialize_ptx(s)?,
+        Source::Ptx(s) => Renderer::Ptx.compile_cached(&target.arch()?, s)?,
     };
     if debug >= 5 || (debug >= 4 && matches!(&key.1, Source::Ptx(_))) {
         eprintln!("{ptx}");

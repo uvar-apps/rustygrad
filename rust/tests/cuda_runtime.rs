@@ -404,3 +404,48 @@ fn compact_rounding_and_saturation() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn compiler_cache_reuses_ptx_across_processes() -> Result<()> {
+    use std::{env, process::Command};
+    if env::var_os("RUSTYGRAD_TEST_CACHE").is_some() {
+        for renderer in [
+            cuda::Renderer::Nvrtc,
+            cuda::Renderer::Nvcc,
+            cuda::Renderer::Ptx,
+        ] {
+            let t = Target {
+                ordinal: 0,
+                renderer,
+            };
+            let x = Tensor::from([1., 2., 3.]).to(t.device());
+            assert_eq!(x.square().to_vec()?, [1., 4., 9.]);
+            if env::var("ASSERT_COMPILE").as_deref() == Ok("1") {
+                assert!(x.sin().realize().is_err());
+            }
+        }
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    for require_hit in ["0", "1"] {
+        let output = Command::new(env::current_exe()?)
+            .args([
+                "--exact",
+                "compiler_cache_reuses_ptx_across_processes",
+                "--nocapture",
+            ])
+            .env("RUSTYGRAD_TEST_CACHE", "1")
+            .env("XDG_CACHE_HOME", dir.path())
+            .env("CCACHE", "1")
+            .env("CACHELEVEL", "2")
+            .env("BEAM", "0")
+            .env("ASSERT_COMPILE", require_hit)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
+}

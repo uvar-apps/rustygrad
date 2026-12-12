@@ -1,5 +1,6 @@
 //! CUDA C rendering, NVRTC compilation and launch on indexed devices.
 mod buffer;
+mod cache;
 mod store;
 pub use buffer::CudaBuffer;
 mod queue;
