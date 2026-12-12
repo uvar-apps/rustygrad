@@ -45,7 +45,9 @@ impl Tensor {
                 self.0.src[0].buffer()?
             }
             Op::Copy => Rc::new(self.0.src[0].buffer()?.copy_to(self.device())?),
-            Op::Buffer => return Err("cannot read a JIT input during capture".into()),
+            Op::Buffer | Op::Param(_) => {
+                return Err("cannot read a JIT input during capture".into());
+            }
             _ => {
                 let (program, inputs) = Program::lower(self)?;
                 let args = inputs
@@ -219,26 +221,57 @@ pub(crate) enum Program {
     Cuda(crate::cuda::Program),
 }
 
-impl Program {
-    pub fn lower(t: &Tensor) -> Result<(Self, Vec<Tensor>)> {
-        if let Op::Custom(kernel) = &t.0.op {
-            let program = match t.device() {
-                Device::Cpu => Self::Custom(kernel.clone(), t.nbytes()),
-                #[cfg(feature = "cuda")]
-                Device::Cuda => {
-                    let (src, threads) = kernel.cuda(&t.0.src, t)?;
-                    Self::Cuda(crate::cuda::Program::custom(src, threads, t.nbytes())?)
-                }
-            };
-            return Ok((program, t.0.src.clone()));
+/// Kernel selection and fusion happen before compilation or device access.
+pub(crate) enum Plan {
+    Custom(Tensor),
+    Scalar(Kernel, Device, Vec<Tensor>),
+}
+
+impl Plan {
+    pub fn lower(t: &Tensor) -> Self {
+        if matches!(t.0.op, Op::Custom(_)) {
+            return Self::Custom(t.clone());
         }
         let (kernel, inputs) = Kernel::lower(t);
-        let program = match t.device() {
-            Device::Cpu => Self::Cpu(kernel),
-            #[cfg(feature = "cuda")]
-            Device::Cuda => Self::Cuda(crate::cuda::Program::new(&kernel, &inputs)?),
-        };
-        Ok((program, inputs))
+        Self::Scalar(kernel, t.device(), inputs)
+    }
+
+    pub fn inputs(&self) -> &[Tensor] {
+        match self {
+            Self::Custom(t) => &t.0.src,
+            Self::Scalar(_, _, inputs) => inputs,
+        }
+    }
+
+    pub fn compile(self) -> Result<Program> {
+        Ok(match self {
+            Self::Custom(t) => {
+                let Op::Custom(kernel) = &t.0.op else {
+                    unreachable!()
+                };
+                match t.device() {
+                    Device::Cpu => Program::Custom(kernel.clone(), t.nbytes()),
+                    #[cfg(feature = "cuda")]
+                    Device::Cuda => {
+                        let (src, threads) = kernel.cuda(&t.0.src, &t)?;
+                        Program::Cuda(crate::cuda::Program::custom(src, threads, t.nbytes())?)
+                    }
+                }
+            }
+            Self::Scalar(kernel, device, _inputs) => match device {
+                Device::Cpu => Program::Cpu(kernel),
+                #[cfg(feature = "cuda")]
+                Device::Cuda => Program::Cuda(crate::cuda::Program::new(&kernel, &_inputs)?),
+            },
+        })
+    }
+}
+
+impl Program {
+    pub fn lower(t: &Tensor) -> Result<(Self, Vec<Tensor>)> {
+        let plan = Plan::lower(t);
+        let inputs = plan.inputs().to_vec();
+        Ok((plan.compile()?, inputs))
     }
 
     pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
@@ -298,6 +331,7 @@ impl Kernel {
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
             Op::Buffer
+            | Op::Param(_)
             | Op::Custom(_)
             | Op::Contiguous
             | Op::Reduce(..)

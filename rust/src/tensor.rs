@@ -51,9 +51,10 @@ impl Reduce {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Op {
     Buffer,
+    Param(usize),
     Custom(Rc<dyn crate::CustomKernel>),
     Const(Scalar),
     Cast,
@@ -137,7 +138,13 @@ fn broadcast(a: &[usize], b: &[usize]) -> Vec<usize> {
 }
 
 impl Tensor {
-    fn new(op: Op, src: Vec<Self>, shape: Vec<usize>, device: Device, dtype: DType) -> Self {
+    pub(crate) fn new(
+        op: Op,
+        src: Vec<Self>,
+        shape: Vec<usize>,
+        device: Device,
+        dtype: DType,
+    ) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         numel(&shape);
         Self(Rc::new(UOp {
@@ -155,9 +162,9 @@ impl Tensor {
         Self::new(op, vec![self.clone()], shape, self.device(), self.dtype())
     }
 
-    pub(crate) fn placeholder(&self) -> Self {
+    pub fn as_param(&self, slot: usize) -> Self {
         Self::new(
-            Op::Buffer,
+            Op::Param(slot),
             vec![],
             self.0.shape.clone(),
             self.device(),

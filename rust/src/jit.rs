@@ -1,130 +1,334 @@
-//! Capture and replay fixed-shape kernel schedules without rebuilding the graph.
-use std::{collections::HashMap, rc::Rc};
-
+//! Graph export, scheduling, device compilation, linking and repeated execution.
 use crate::{
     DType, Device, Result, Tensor,
-    engine::{Buffer, Program},
+    engine::{Buffer, Plan, Program},
     tensor::Op,
 };
+use std::{collections::HashMap, rc::Rc};
 
-type Spec = (Vec<usize>, Device, DType);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TensorSpec {
+    pub shape: Vec<usize>,
+    pub device: Device,
+    pub dtype: DType,
+}
+impl From<&Tensor> for TensorSpec {
+    fn from(t: &Tensor) -> Self {
+        Self {
+            shape: t.shape().to_vec(),
+            device: t.device(),
+            dtype: t.dtype(),
+        }
+    }
+}
+impl TensorSpec {
+    fn check(&self, t: &Tensor) -> Result<()> {
+        if self != &Self::from(t) {
+            return Err(format!("expected {self:?}, got {t:?}").into());
+        }
+        Ok(())
+    }
+}
 
-enum Step {
+/// A pure graph with numbered, typed inputs substituted for realized tensors.
+pub struct Export {
+    specs: Vec<TensorSpec>,
+    outputs: Vec<Tensor>,
+}
+
+enum Step<P> {
     Fixed(Rc<Buffer>),
     Copy(usize, Device),
-    Run(Program, Vec<usize>),
+    Run(P, Vec<usize>),
 }
 
-struct Capture {
-    slots: HashMap<usize, usize>,
-    steps: Vec<Step>,
-    inputs: usize,
+struct Linear<P> {
+    specs: Vec<TensorSpec>,
+    steps: Vec<Step<P>>,
+    outputs: Vec<(usize, TensorSpec)>,
 }
 
-impl Capture {
-    fn slot(&mut self, t: &Tensor) -> Result<usize> {
-        if let Some(&slot) = self.slots.get(&t.0.id) {
-            return Ok(slot);
+/// A sequence of fused kernels and copies prior to device compilation.
+pub struct Schedule(Linear<Plan>);
+/// Bound to device types, reusable across input buffers.
+pub struct Compiled {
+    linear: Linear<Program>,
+    last_use: Vec<usize>,
+}
+pub struct Linked<'a> {
+    compiled: &'a Compiled,
+    inputs: Vec<Rc<Buffer>>,
+}
+
+// Postorder substitution preserves shared subexpressions across all outputs.
+// A replacement cuts off traversal into the old node's dependencies.
+fn rewrite(
+    outputs: &[&Tensor],
+    mut replace: impl FnMut(&Tensor) -> Result<Option<Tensor>>,
+) -> Result<Vec<Tensor>> {
+    let mut stack: Vec<_> = outputs.iter().rev().map(|&t| (t, false)).collect();
+    let mut done = HashMap::<usize, Tensor>::new();
+    while let Some((t, visited)) = stack.pop() {
+        if done.contains_key(&t.0.id) {
+            continue;
+        }
+        if visited {
+            let src = t.0.src.iter().map(|v| done[&v.0.id].clone()).collect();
+            let value = Tensor::new(
+                t.0.op.clone(),
+                src,
+                t.shape().to_vec(),
+                t.device(),
+                t.dtype(),
+            );
+            done.insert(t.0.id, value);
+        } else if let Some(replacement) = replace(t)? {
+            done.insert(t.0.id, replacement);
+        } else {
+            stack.push((t, true));
+            stack.extend(t.0.src.iter().rev().map(|s| (s, false)));
+        }
+    }
+    Ok(outputs.iter().map(|t| done[&t.0.id].clone()).collect())
+}
+
+impl Tensor {
+    /// Substitute graph parameters with input tensors, keeping the resulting
+    /// computation differentiable with respect to each supplied input.
+    pub fn call(&self, inputs: &[&Tensor]) -> Result<Self> {
+        let mut outputs = rewrite(&[self], |t| {
+            if let Op::Param(i) = t.0.op {
+                let x = inputs.get(i).ok_or("missing call argument")?;
+                TensorSpec::from(t).check(x)?;
+                Ok(Some((*x).clone()))
+            } else if t.is_realized() {
+                Ok(Some(t.clone()))
+            } else {
+                Ok(None)
+            }
+        })?;
+        Ok(outputs.pop().unwrap())
+    }
+    /// Extract an unbound graph and the input handles in slot order.
+    pub fn export(outputs: &[&Tensor]) -> Result<(Export, Vec<Tensor>)> {
+        let mut inputs = Vec::new();
+        let outputs = rewrite(outputs, |t| {
+            if matches!(t.0.op, Op::Param(_)) {
+                return Err("bind parameters with call before exporting".into());
+            }
+            if t.is_realized() {
+                let slot = inputs.len();
+                inputs.push(t.clone());
+                Ok(Some(t.as_param(slot)))
+            } else {
+                Ok(None)
+            }
+        })?;
+        let specs = inputs.iter().map(TensorSpec::from).collect();
+        Ok((Export { specs, outputs }, inputs))
+    }
+    pub fn linear_with_externs(outputs: &[&Tensor]) -> Result<(Schedule, Vec<Tensor>)> {
+        let (graph, inputs) = Self::export(outputs)?;
+        Ok((graph.schedule()?, inputs))
+    }
+    pub fn schedule_linear(outputs: &[&Tensor]) -> Result<Schedule> {
+        Self::linear_with_externs(outputs).map(|(schedule, _)| schedule)
+    }
+    pub fn compile(graph: Export) -> Result<Compiled> {
+        graph.schedule()?.compile()
+    }
+    pub fn link<'a>(compiled: &'a Compiled, inputs: &[&Tensor]) -> Result<Linked<'a>> {
+        if inputs.len() != compiled.linear.specs.len() {
+            return Err("wrong number of graph inputs".into());
+        }
+        for (t, spec) in inputs.iter().zip(&compiled.linear.specs) {
+            spec.check(t)?;
+        }
+        let inputs = inputs
+            .iter()
+            .map(|t| t.buffer())
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Linked { compiled, inputs })
+    }
+    pub fn run(compiled: &Compiled, inputs: &[&Tensor]) -> Result<Vec<Tensor>> {
+        Self::link(compiled, inputs)?.run()
+    }
+}
+
+impl Export {
+    pub fn inputs(&self) -> &[TensorSpec] {
+        &self.specs
+    }
+    pub fn schedule(self) -> Result<Schedule> {
+        let mut linear = Linear {
+            specs: self.specs,
+            steps: vec![],
+            outputs: vec![],
+        };
+        let mut slots = HashMap::new();
+        for out in self.outputs {
+            let slot = linear.slot(&out, &mut slots)?;
+            linear.outputs.push((slot, TensorSpec::from(&out)));
+        }
+        Ok(Schedule(linear))
+    }
+}
+
+impl Linear<Plan> {
+    fn slot(&mut self, t: &Tensor, slots: &mut HashMap<usize, usize>) -> Result<usize> {
+        if let Some(&i) = slots.get(&t.0.id) {
+            return Ok(i);
         }
         let step = match &t.0.op {
             _ if t.is_realized() => Step::Fixed(t.buffer()?),
-            Op::Buffer => return Err("unbound JIT input".into()),
-            Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
-                return self.slot(&t.0.src[0]);
+            Op::Param(i) => {
+                self.specs.get(*i).ok_or("invalid input slot")?.check(t)?;
+                return Ok(*i);
             }
-            Op::Copy => Step::Copy(self.slot(&t.0.src[0])?, t.device()),
+            Op::Buffer => return Err("unbound buffer".into()),
+            Op::Reshape | Op::Detach | Op::ContiguousBackward | Op::Bitcast => {
+                return self.slot(&t.0.src[0], slots);
+            }
+            Op::Copy => Step::Copy(self.slot(&t.0.src[0], slots)?, t.device()),
             _ => {
-                let (program, args) = Program::lower(t)?;
-                let inputs = args
+                let plan = Plan::lower(t);
+                let inputs = plan
+                    .inputs()
                     .iter()
-                    .map(|arg| self.slot(arg))
+                    .map(|arg| self.slot(arg, slots))
                     .collect::<Result<_>>()?;
-                Step::Run(program, inputs)
+                Step::Run(plan, inputs)
             }
         };
-        let slot = self.inputs + self.steps.len();
+        let slot = self.specs.len() + self.steps.len();
         self.steps.push(step);
-        self.slots.insert(t.0.id, slot);
+        slots.insert(t.0.id, slot);
         Ok(slot)
     }
 }
 
-/// A compiled, pure computation with N inputs and M outputs. Capture runs
-/// the Rust closure once with symbolic inputs. Captured weights stay fixed.
-/// Outputs are new leaves. To replay derivatives, build them inside capture.
+impl Schedule {
+    pub fn inputs(&self) -> &[TensorSpec] {
+        &self.0.specs
+    }
+    pub fn kernel_count(&self) -> usize {
+        self.0
+            .steps
+            .iter()
+            .filter(|s| matches!(s, Step::Run(..)))
+            .count()
+    }
+    pub fn compile(self) -> Result<Compiled> {
+        let Linear {
+            specs,
+            steps,
+            outputs,
+        } = self.0;
+        let mut last_use = vec![0; specs.len() + steps.len()];
+        let mut programs = Vec::with_capacity(steps.len());
+        for (n, step) in steps.into_iter().enumerate() {
+            programs.push(match step {
+                Step::Fixed(b) => Step::Fixed(b),
+                Step::Copy(i, d) => {
+                    last_use[i] = n;
+                    Step::Copy(i, d)
+                }
+                Step::Run(plan, indices) => {
+                    for &i in &indices {
+                        last_use[i] = n;
+                    }
+                    Step::Run(plan.compile()?, indices)
+                }
+            });
+        }
+        for &(slot, _) in &outputs {
+            last_use[slot] = programs.len();
+        }
+        Ok(Compiled {
+            linear: Linear {
+                specs,
+                steps: programs,
+                outputs,
+            },
+            last_use,
+        })
+    }
+}
+
+impl Linked<'_> {
+    pub fn run(&self) -> Result<Vec<Tensor>> {
+        let compiled = self.compiled;
+        let mut slots: Vec<_> = self.inputs.iter().cloned().map(Some).collect();
+        let mut args = Vec::new();
+        for (n, step) in compiled.linear.steps.iter().enumerate() {
+            let mut get = |i: usize| {
+                if compiled.last_use[i] == n {
+                    slots[i].take().unwrap()
+                } else {
+                    slots[i].as_ref().unwrap().clone()
+                }
+            };
+            let buffer = match step {
+                Step::Fixed(b) => b.clone(),
+                Step::Copy(i, d) => Rc::new(get(*i).copy_to(*d)?),
+                Step::Run(program, indices) => {
+                    // The same buffer can supply multiple arguments, e.g. through
+                    // views. Only release it once every argument is bound.
+                    args.extend(indices.iter().map(|&i| slots[i].as_ref().unwrap().clone()));
+                    let out = program.run(&args)?;
+                    args.clear();
+                    for &i in indices {
+                        if compiled.last_use[i] == n {
+                            slots[i] = None;
+                        }
+                    }
+                    out
+                }
+            };
+            slots.push(Some(buffer));
+        }
+        Ok(compiled
+            .linear
+            .outputs
+            .iter()
+            .map(|(slot, spec)| {
+                Tensor::from_buffer(
+                    slots[*slot].as_ref().unwrap().clone(),
+                    spec.shape.clone(),
+                    spec.device,
+                    spec.dtype,
+                )
+            })
+            .collect())
+    }
+}
+
+/// Capture a pure computation once, then replay it with compatible input
+/// buffers. Captured weights stay fixed. Build derivatives inside capture.
 ///
 /// ```
-/// use rustygrad::{Tensor, TinyJit};
+/// use rustygrad::{Tensor,TinyJit};
 /// let x = Tensor::from([1., 2.]);
 /// let jit = TinyJit::capture([&x], |[a]| Ok([a.square().sum()]))?;
 /// let [out] = jit.run([&Tensor::from([3., 4.])])?;
 /// assert_eq!(out.item()?, 25.);
 /// # Ok::<(), rustygrad::Error>(())
 /// ```
-pub struct TinyJit<const N: usize, const M: usize> {
-    specs: [Spec; N],
-    steps: Vec<Step>,
-    outputs: [(usize, Spec); M],
-}
+pub struct TinyJit<const N: usize, const M: usize>(Compiled);
 
 impl<const N: usize, const M: usize> TinyJit<N, M> {
     pub fn capture(
         examples: [&Tensor; N],
         f: impl FnOnce([Tensor; N]) -> Result<[Tensor; M]>,
     ) -> Result<Self> {
-        let inputs = examples.map(Tensor::placeholder);
-        let mut capture = Capture {
-            slots: inputs
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (t.0.id, i))
-                .collect(),
-            steps: Vec::new(),
-            inputs: N,
+        let inputs = std::array::from_fn(|i| examples[i].as_param(i));
+        let graph = Export {
+            specs: examples.into_iter().map(TensorSpec::from).collect(),
+            outputs: f(inputs)?.into(),
         };
-        let result = f(inputs)?;
-        let mut outputs = Vec::with_capacity(M);
-        for t in result {
-            outputs.push((
-                capture.slot(&t)?,
-                (t.shape().to_vec(), t.device(), t.dtype()),
-            ));
-        }
-        Ok(Self {
-            specs: examples.map(|t| (t.shape().to_vec(), t.device(), t.dtype())),
-            steps: capture.steps,
-            outputs: outputs.try_into().unwrap(),
-        })
+        Ok(Self(Tensor::compile(graph)?))
     }
-
     pub fn run(&self, inputs: [&Tensor; N]) -> Result<[Tensor; M]> {
-        let mut slots = Vec::with_capacity(N + self.steps.len());
-        for (t, (shape, device, dtype)) in inputs.into_iter().zip(&self.specs) {
-            if t.shape() != shape || t.device() != *device || t.dtype() != *dtype {
-                return Err(
-                    format!("JIT expected {dtype:?} {shape:?} on {device:?}, got {t:?}").into(),
-                );
-            }
-            slots.push(t.buffer()?);
-        }
-        let mut args = Vec::new();
-        for step in &self.steps {
-            let buffer = match step {
-                Step::Fixed(b) => b.clone(),
-                Step::Copy(i, device) => Rc::new(slots[*i].copy_to(*device)?),
-                Step::Run(program, indices) => {
-                    args.clear();
-                    args.extend(indices.iter().map(|&i| slots[i].clone()));
-                    program.run(&args)?
-                }
-            };
-            slots.push(buffer);
-        }
-        Ok(self
-            .outputs
-            .each_ref()
-            .map(|(slot, (shape, device, dtype))| {
-                Tensor::from_buffer(slots[*slot].clone(), shape.clone(), *device, *dtype)
-            }))
+        Ok(Tensor::run(&self.0, &inputs)?.try_into().unwrap())
     }
 }

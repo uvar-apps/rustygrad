@@ -356,3 +356,37 @@ fn grouped_and_fused_optimizers() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn exported_externs_and_parameter_calls() -> Result<()> {
+    for device in devices() {
+        let a = Tensor::from([1., 2., 3.]).to(device).materialize()?;
+        let b = Tensor::from([3., 4., 5.]).to(device).materialize()?;
+        let f = a.as_param(1).square() + b.as_param(0);
+        let y = f.call(&[&a, &b])?;
+        let loss = y.sum();
+        let [db] = loss.gradient([&b]);
+        assert_eq!(db.to_vec()?, [6., 8., 10.]);
+        assert!(f.call(&[&a]).is_err());
+        let (plan, externs) = Tensor::linear_with_externs(&[&loss, &y, &y.reshape([1, 3])])?;
+        assert_eq!(externs.len(), 2);
+        assert_eq!(plan.kernel_count(), 2);
+        assert_eq!(plan.inputs()[0].shape, [3]);
+        let compiled = plan.compile()?;
+        let linked = Tensor::link(&compiled, &[&b, &a])?;
+        for _ in 0..2 {
+            let result = linked.run()?;
+            assert_eq!(result[0].item()?, 56.);
+            assert_eq!(result[1].to_vec()?, [10., 18., 28.]);
+            assert_eq!(result[2].shape(), [1, 3]);
+        }
+        let result = Tensor::run(&compiled, &[&a, &b])?;
+        assert_eq!(result[1].to_vec()?, [4., 8., 14.]);
+        assert!(Tensor::link(&compiled, &[&a, &b.int()]).is_err());
+        let (fn_graph, inputs) = Tensor::export(&[&a.square().sum()])?;
+        assert_eq!(inputs.len(), 1);
+        let compiled = Tensor::compile(fn_graph)?;
+        assert_eq!(Tensor::run(&compiled, &[&b])?[0].item()?, 50.);
+    }
+    Ok(())
+}

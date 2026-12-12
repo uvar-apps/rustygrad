@@ -94,7 +94,9 @@ impl Tensor {
             return;
         };
         let dx = match &self.0.op {
-            Op::Buffer | Op::Const(_) | Op::Detach | Op::Bitcast | Op::Arange => return,
+            Op::Buffer | Op::Param(_) | Op::Const(_) | Op::Detach | Op::Bitcast | Op::Arange => {
+                return;
+            }
             Op::Custom(kernel) => {
                 let derivatives = kernel.backward(&self.0.src, g);
                 assert_eq!(derivatives.len(), self.0.src.len());
