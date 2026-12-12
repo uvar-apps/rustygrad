@@ -10,21 +10,22 @@ mod fusion;
 pub(crate) use fusion::Fusion;
 mod compiler;
 mod ptx;
+mod search;
 pub use compiler::{Arg, Kernel, assemble_ptx, disassemble};
 use compiler::{Source, compile};
 pub use cudarc::driver::LaunchConfig;
+pub(crate) use search::option;
+use search::{Candidate, Launch};
 use std::rc::Rc;
 
-use cudarc::driver::{CudaFunction, PushKernelArg};
+use cudarc::driver::PushKernelArg;
 
 use crate::engine::{Buffer, Kernel as ScalarKernel};
 use crate::{Result, Tensor};
 
-use crate::cstyle::{CUDA, THREADS, render};
-
 pub(crate) struct Program {
     target: Target,
-    launch: Option<(CudaFunction, LaunchConfig)>,
+    launch: Option<Launch>,
     pub(crate) size: usize,
 }
 
@@ -47,7 +48,10 @@ impl Program {
         };
         Ok(Self {
             target,
-            launch: Some((compile(target, Source::Cuda(src))?, cfg)),
+            launch: Some(Launch::Fixed(Candidate(
+                compile(target, Source::Cuda(src))?,
+                cfg,
+            ))),
             size,
         })
     }
@@ -60,25 +64,9 @@ impl Program {
                 size: 0,
             });
         }
-        let n = u32::try_from(kernel.size)?;
-        let parallel = kernel.count >= 128 && n <= 4096;
-        let cfg = LaunchConfig {
-            grid_dim: (if parallel { n } else { n.div_ceil(THREADS) }, 1, 1),
-            block_dim: (THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        let generated = if target.renderer == Renderer::Ptx {
-            ptx::render(kernel, parallel, inputs.len())
-        } else {
-            None
-        };
-        let src = generated
-            .map(Source::Ptx)
-            .unwrap_or_else(|| Source::Cuda(render(kernel, parallel, inputs, CUDA, false)));
-        let func = compile(target, src)?;
         Ok(Self {
             target,
-            launch: Some((func, cfg)),
+            launch: Some(Launch::scalar(target, kernel, inputs)?),
             size: kernel
                 .size
                 .checked_mul(kernel.dtype.itemsize())
@@ -88,7 +76,7 @@ impl Program {
 
     pub fn run(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<CudaBuffer> {
         let stream = self.target.compute()?;
-        let Some((func, cfg)) = &self.launch else {
+        let Some(launch) = &self.launch else {
             return CudaBuffer::zeros(self.target, 0);
         };
         // Offset views can satisfy scalar alignment yet break vector loads,
@@ -113,22 +101,25 @@ impl Program {
             Some(Buffer::Cuda(data)) if data.reusable(self.target, self.size) => data,
             _ => CudaBuffer::uninit(self.target, self.size)?,
         };
-        let mut args = stream.launch_builder(func);
-        args.arg(&out.ptr);
-        for input in inputs {
-            let Buffer::Cuda(data) = &**input else {
-                unreachable!()
-            };
-            if data.target().ordinal != self.target.ordinal {
-                return Err("cross-device CUDA kernel argument".into());
+        launch.issue(stream, |Candidate(func, cfg)| {
+            let mut args = stream.launch_builder(func);
+            args.arg(&out.ptr);
+            for input in inputs {
+                let Buffer::Cuda(data) = &**input else {
+                    unreachable!()
+                };
+                if data.target().ordinal != self.target.ordinal {
+                    return Err("cross-device CUDA kernel argument".into());
+                }
+                args.arg(&data.ptr);
             }
-            args.arg(&data.ptr);
-        }
-        // SAFETY: generated code uses the checked shapes and buffer order.
-        // Custom kernels uphold the equivalent CustomKernel contract.
-        unsafe {
-            args.launch(*cfg)?;
-        }
+            // SAFETY: generated code uses the checked shapes and buffer order.
+            // Custom kernels uphold the equivalent CustomKernel contract.
+            unsafe {
+                args.launch(*cfg)?;
+            }
+            Ok(())
+        })?;
         Ok(out)
     }
 }

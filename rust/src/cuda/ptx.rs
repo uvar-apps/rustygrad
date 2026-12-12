@@ -4,7 +4,7 @@ use crate::{
     Binary,
     DType::{self, *},
     Scalar, Unary,
-    cstyle::{THREADS, narrow_indices},
+    cstyle::narrow_indices,
     engine::{Instr, Kernel},
 };
 use std::fmt::Write;
@@ -159,7 +159,7 @@ fn expression(k: &Kernel, i: usize) -> Option<String> {
     Some(src)
 }
 
-pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize) -> Option<String> {
+pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize, threads: u32) -> Option<String> {
     if !narrow_indices(k) {
         return None;
     }
@@ -179,7 +179,7 @@ pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize) -> Option<String
     if parallel {
         writeln!(
             src,
-            ".shared .align 8 .b{b} tmp[{THREADS}]; .reg .u32 %loc;"
+            ".shared .align 8 .b{b} tmp[{threads}]; .reg .u32 %loc;"
         )
         .unwrap();
     }
@@ -199,7 +199,7 @@ pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize) -> Option<String
     if !parallel {
         writeln!(
             src,
-            "mad.lo.u32 %gid,%gid,{THREADS},%lane; setp.ge.u32 %pred,%gid,{}; @%pred ret;",
+            "mad.lo.u32 %gid,%gid,{threads},%lane; setp.ge.u32 %pred,%gid,{}; @%pred ret;",
             k.size
         )
         .unwrap();
@@ -208,7 +208,7 @@ pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize) -> Option<String
     writeln!(src, "mov.b{b} %acc,{};", literal(d, init)).unwrap();
     if k.count > 0 {
         let (start, step) = if parallel {
-            ("%lane", THREADS)
+            ("%lane", threads)
         } else {
             ("0", 1)
         };
@@ -273,7 +273,7 @@ pub(super) fn render(k: &Kernel, parallel: bool, inputs: usize) -> Option<String
             "mov.u32 %loc,tmp; mad.lo.u32 %loc,%lane,{bytes},%loc; st.shared.b{b} [%loc],%acc;"
         )
         .unwrap();
-        let mut step = THREADS / 2;
+        let mut step = threads / 2;
         while step > 0 {
             writeln!(
                 src,

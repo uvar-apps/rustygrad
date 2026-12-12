@@ -275,3 +275,76 @@ fn ptx_specialization_preserves_entry_names() -> Result<()> {
     assert!(ptx.contains(".entry VERSION_TARGET()"));
     Ok(())
 }
+
+#[test]
+fn compiler_controls_and_launch_search() -> Result<()> {
+    use std::{env, process::Command};
+    let Ok(mode) = env::var("RUSTYGRAD_TEST_SEARCH") else {
+        // Avoid changing process-wide environment variables in the parallel runner.
+        for mode in ["baseline", "search", "no_split", "small_threshold"] {
+            let result = Command::new(env::current_exe()?)
+                .args([
+                    "--exact",
+                    "compiler_controls_and_launch_search",
+                    "--nocapture",
+                ])
+                .env("RUSTYGRAD_TEST_SEARCH", mode)
+                .env("NOOPT", if mode == "baseline" { "1" } else { "0" })
+                .env("SPLIT_REDUCEOP", if mode == "no_split" { "0" } else { "1" })
+                .env(
+                    "REDUCEOP_SPLIT_THRESHOLD",
+                    if mode == "small_threshold" {
+                        "4096"
+                    } else {
+                        "32768"
+                    },
+                )
+                .env("REDUCEOP_SPLIT_SIZE", "22")
+                .env(
+                    "BEAM",
+                    if mode == "search" || mode == "baseline" {
+                        "2"
+                    } else {
+                        "0"
+                    },
+                )
+                .env("DEBUG", "2")
+                .output()?;
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(result.status.success(), "{mode}: {stderr}");
+            // Two kernels per renderer should be tuned only on the first replay.
+            assert_eq!(
+                stderr.matches("CUDA tested ").count(),
+                if mode == "search" { 4 } else { 0 },
+                "{mode}: {stderr}"
+            );
+        }
+        return Ok(());
+    };
+    for dev in [Device::Cuda, "CUDA:PTX".parse::<Target>()?.device()] {
+        let x = Tensor::from_slice(&[1f32; 11 * 257], [11, 257])
+            .to(dev)
+            .materialize()?;
+        let jit = TinyJit::capture([&x], |[a]| Ok([a.square().sum_axis(-1, false), &a + 1.]))?;
+        for val in [1., 2.] {
+            let arg = Tensor::from_slice(&[val; 11 * 257], [11, 257])
+                .to(dev)
+                .materialize()?;
+            let [sum, inc] = jit.run([&arg])?;
+            assert_eq!(sum.to_vec()?, [val * val * 257.; 11]);
+            assert_eq!(inc.to_vec()?, vec![val + 1.; 11 * 257]);
+        }
+        for n in [8192, 65536] {
+            let reduced = Tensor::from_slice(&vec![1f32; n], [n])
+                .to(dev)
+                .materialize()?
+                .sum();
+            let split = mode == "small_threshold" || (mode == "search" && n == 65536);
+            assert_eq!(
+                Tensor::schedule_linear(&[&reduced])?.kernel_count(),
+                if split { 2 } else { 1 }
+            );
+        }
+    }
+    Ok(())
+}

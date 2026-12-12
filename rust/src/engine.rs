@@ -312,10 +312,15 @@ fn split_reduction(t: &Tensor) -> Option<Tensor> {
     }
     let x = &t.0.src[0];
     let count = numel(&x.shape()[..n]);
-    if count < 16384 {
+    use crate::cuda::option;
+    if option("SPLIT_REDUCEOP", 1) == 0 || count < option("REDUCEOP_SPLIT_THRESHOLD", 32768) {
         return None;
     }
-    let parts = (count / 2048).min(1024 / size).next_power_of_two();
+    let cap = 1usize.checked_shl(option("REDUCEOP_SPLIT_SIZE", 22).try_into().ok()?)? / size;
+    let parts = (count / 2048).min(1024 / size).next_power_of_two().min(cap);
+    if parts < 2 {
+        return None;
+    }
     let width = count.div_ceil(parts);
     let pad = width.checked_mul(parts)?.checked_sub(count)?;
     // A zero-filled tail is only neutral for sums.
@@ -340,14 +345,14 @@ impl Plan {
             return Self::Custom(t.clone());
         }
         #[cfg(feature = "cuda")]
-        if t.device().is_cuda()
-            && let Some(fusion) = crate::cuda::Fusion::recognize(t)
-        {
+        let optimize_cuda = t.device().is_cuda() && crate::cuda::option("NOOPT", 0) == 0;
+        #[cfg(feature = "cuda")]
+        if optimize_cuda && let Some(fusion) = crate::cuda::Fusion::recognize(t) {
             return Self::Fusion(fusion);
         }
         let supports_mma = match t.device() {
             #[cfg(feature = "cuda")]
-            Device::Cuda | Device::CudaOn(_) => true,
+            Device::Cuda | Device::CudaOn(_) => optimize_cuda,
             Device::Python(crate::PythonTarget::Sm75) => true,
             _ => false,
         };
@@ -355,7 +360,7 @@ impl Plan {
             return Self::Mma(mma);
         }
         #[cfg(feature = "cuda")]
-        let split = if t.device().is_cuda() {
+        let split = if optimize_cuda {
             split_reduction(t)
         } else {
             None
