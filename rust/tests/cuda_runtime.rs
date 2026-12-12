@@ -484,3 +484,40 @@ fn live_cuda_cast_matrix() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ptx_integer_edges() -> Result<()> {
+    use DType::*;
+    let dev = "CUDA:PTX".parse::<Target>()?.device();
+    let values = Tensor::from([
+        f32::NAN,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        -257.99,
+        -3.,
+        -0.,
+        1.125,
+        255.,
+        256.,
+        65535.,
+    ]);
+    for d in [I8, U8, I16, U16, I32, U32, I64, U64] {
+        for f in [F32, F64] {
+            let x = values.cast(f);
+            assert_eq!(
+                x.cast(d).to_bytes()?,
+                x.to(dev).cast(d).to_bytes()?,
+                "{f:?} to {d:?}"
+            );
+        }
+        let x = Tensor::from_slice(&[-2i32, -1, -1, 0, 1, 5, 2, -3], [8]).cast(d);
+        let y = Tensor::from_slice(&[-2i32, -2, -3, 0, -1, 3, 63, 6], [8]).cast(d);
+        let calc = |x: &Tensor, y: &Tensor| x.pow(y) + y.pow(x);
+        assert_eq!(
+            calc(&x, &y).to_bytes()?,
+            calc(&x.to(dev), &y.to(dev)).to_bytes()?,
+            "{d:?}"
+        );
+    }
+    Ok(())
+}

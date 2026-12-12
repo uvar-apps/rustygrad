@@ -67,6 +67,35 @@ fn threefry(out: &str, counter: &str, key: &str) -> String {
     code
 }
 
+fn integer_power(d: DType, out: &str, x: &str, y: &str) -> String {
+    let b = bits(d);
+    let id = out.trim_start_matches('%');
+    let mut code = format!(
+        "{{ .reg .b{b} base,power,odd;
+        mov.b{b} base,{x}; mov.b{b} power,{y}; mov.b{b} {out},1;"
+    );
+    if !d.is_unsigned() {
+        // Negative integral powers truncate to zero except for bases 1 and -1.
+        write!(
+            code,
+            "setp.lt.s{b} %pred,power,0; @!%pred bra POWER_{id};
+            abs.s{b} odd,base; setp.ne.s{b} %pred,odd,1;
+            @%pred mov.b{b} {out},0; and.b{b} power,power,1;"
+        )
+        .unwrap();
+    }
+    write!(
+        code,
+        "POWER_{id}:
+        and.b{b} odd,power,1; setp.ne.u{b} %pred,odd,0;
+        @%pred mul.lo.u{b} {out},{out},base; mul.lo.u{b} base,base,base;
+        shr.u{b} power,power,1; setp.ne.u{b} %pred,power,0;
+        @%pred bra POWER_{id}; }}"
+    )
+    .unwrap();
+    code
+}
+
 fn binary(op: Binary, d: DType, out: &str, x: &str, y: &str) -> Option<String> {
     let t = ty(d);
     let b = bits(d);
@@ -97,6 +126,7 @@ fn binary(op: Binary, d: DType, out: &str, x: &str, y: &str) -> Option<String> {
             ));
         }
         Binary::Threefry => return Some(threefry(out, x, y)),
+        Binary::Pow if d.is_int() => return Some(integer_power(d, out, x, y)),
         Binary::Shl | Binary::Shr if d.is_int() => {
             let inst = if op == Binary::Shl {
                 format!("shl.b{b}")
@@ -150,7 +180,28 @@ fn cast(d: DType, from: DType, out: &str, x: &str) -> Option<String> {
         return Some(format!("mov.b{} {out},{x};", bits(d)));
     }
     if d.is_int() && from.is_float() {
-        return None;
+        // As in CUDA C, truncate before narrowing. Signed conversion handles
+        // negative values and unsigned conversion retains the full u64 range.
+        let zero = if from == F64 {
+            "0d0000000000000000"
+        } else {
+            "0f00000000"
+        };
+        let low = literal(d, d.min_value());
+        let high = literal(
+            d,
+            Scalar::Int(d.int_min() + (1i128 << (d.itemsize() * 8)) - 1),
+        );
+        let bits = bits(d);
+        return Some(format!(
+            "{{ .reg .b64 truncated; .reg .pred negative;
+            setp.lt.{b} negative,{x},{zero};
+            @negative cvt.rzi.s64.{b} truncated,{x};
+            @!negative cvt.rzi.u64.{b} truncated,{x};
+            cvt.{a}.u64 {out},truncated;
+            testp.infinite.{b} %pred,{x}; @%pred selp.b{bits} {out},{low},{high},negative;
+            setp.nan.{b} %pred,{x},{x}; @%pred mov.b{bits} {out},0; }}"
+        ));
     }
     let modifier = if d.is_float() && (!from.is_float() || from == F64) {
         ".rn"
