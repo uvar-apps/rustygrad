@@ -284,6 +284,8 @@ enum Executable {
 /// Kernel selection and fusion happen before compilation or device access.
 pub(crate) enum Plan {
     Mma(crate::mma::Mma),
+    #[cfg(feature = "cuda")]
+    Fusion(crate::cuda::Fusion),
     Custom(Tensor),
     Disk(Tensor),
     Scalar(Kernel, Device, Vec<Tensor>),
@@ -326,6 +328,12 @@ impl Plan {
         if matches!(t.0.op, Op::Custom(_)) {
             return Self::Custom(t.clone());
         }
+        #[cfg(feature = "cuda")]
+        if t.device() == Device::Cuda
+            && let Some(fusion) = crate::cuda::Fusion::recognize(t)
+        {
+            return Self::Fusion(fusion);
+        }
         let supports_mma = match t.device() {
             #[cfg(feature = "cuda")]
             Device::Cuda => true,
@@ -349,6 +357,8 @@ impl Plan {
 
     pub fn inputs(&self) -> &[Tensor] {
         match self {
+            #[cfg(feature = "cuda")]
+            Self::Fusion(f) => &f.inputs,
             Self::Mma(mma) => &mma.inputs,
             Self::Custom(t) | Self::Disk(t) => &t.0.src,
             Self::Scalar(_, _, inputs) => inputs,
@@ -357,6 +367,8 @@ impl Plan {
 
     pub fn compile(self) -> Result<Program> {
         let (label, device) = match &self {
+            #[cfg(feature = "cuda")]
+            Self::Fusion(f) => (f.label, Device::Cuda),
             Self::Scalar(k, d, _) => (
                 match k.reduce {
                     Some(Reduce::Sum) => "reduce_sum",
@@ -378,6 +390,8 @@ impl Plan {
             Self::Disk(_) => ("disk_range", Device::Disk),
         };
         let executable = match self {
+            #[cfg(feature = "cuda")]
+            Self::Fusion(f) => Executable::Cuda(f.compile()?),
             #[cfg(feature = "cuda")]
             Self::Mma(mma) if device == Device::Cuda => {
                 Executable::Cuda(mma.layout.compile(mma.inputs[0].dtype())?)

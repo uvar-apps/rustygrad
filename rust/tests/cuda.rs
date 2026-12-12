@@ -133,3 +133,26 @@ fn long_reductions_split_with_neutral_tail() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn scheduled_grouped_convolutions() -> Result<()> {
+    use rustygrad::{Conv2dOptions, profile};
+    let a = matrix(&[2, 4, 11, 12], 5).float();
+    let x = a.to(Device::Cuda).materialize()?;
+    for co in [3, 4, 8] {
+        let w = matrix(&[2 * co, 2, 2, 3], 7).float();
+        let weight = w.to(Device::Cuda).materialize()?;
+        let options = Conv2dOptions {
+            stride: [2, 1],
+            padding: [1, 2],
+            dilation: [2, 3],
+            groups: 2,
+        };
+        let expected = a.conv2d(&w, None, options).to_bytes()?;
+        let jit = TinyJit::capture([&x, &weight], |[x, w]| Ok([x.conv2d(&w, None, options)]))?;
+        let ([result], trace) = profile::capture(|| jit.run([&x, &weight]))?;
+        assert!(trace.events.iter().any(|e| e.name == "conv2d"));
+        assert_eq!(result.to_bytes()?, expected);
+    }
+    Ok(())
+}
