@@ -14,6 +14,7 @@ fn compare(device: Device) -> Result<()> {
             "DEV",
             match device {
                 Device::Cpu => "CPU",
+                Device::Python(_) => "PYTHON",
                 #[cfg(feature = "webgpu")]
                 Device::WebGpu => "CPU",
                 #[cfg(feature = "opencl")]
@@ -269,4 +270,10 @@ fn python_opencl() -> Result<()> {
 #[ignore = "compares Rust WebGPU against Python tinygrad CPU"]
 fn python_webgpu() -> Result<()> {
     compare(Device::WebGpu)
+}
+
+#[test]
+#[ignore = "compares the native warp interpreter with tinygrad's PYTHON backend"]
+fn python_interpreter() -> Result<()> {
+    compare(Device::Python(rustygrad::PythonTarget::Generic))
 }

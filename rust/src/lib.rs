@@ -30,6 +30,7 @@ mod indexing;
 mod jit;
 mod linalg;
 pub mod llm;
+mod mma;
 mod movement;
 mod multi;
 pub mod nn;
@@ -55,12 +56,21 @@ pub use tensor::{Alu, Binary, Operand, Tensor, Unary};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Instruction interpreter targets corresponding to tinygrad's PYTHON device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PythonTarget {
+    #[default]
+    Generic,
+    Sm75,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Device {
     #[default]
     Cpu,
     Disk,
     Npy,
+    Python(PythonTarget),
     Null,
     #[cfg(feature = "opencl")]
     Cl,
@@ -82,10 +92,12 @@ impl Device {
             Ok(name) if name == "WEBGPU" => Ok(Self::WebGpu),
             Ok(name) if name == "NULL" => Ok(Self::Null),
             Ok(name) if name == "NPY" => Ok(Self::Npy),
+            Ok(name) if name == "PYTHON" => Ok(Self::Python(PythonTarget::Generic)),
+            Ok(name) if name == "PYTHON::sm_75" => Ok(Self::Python(PythonTarget::Sm75)),
             #[cfg(feature = "cuda")]
             Ok(name) if name == "CUDA" => Ok(Self::Cuda),
             _ => Err(
-                "use DEV=CPU, NPY, NULL, or enable the opencl, cuda or webgpu feature for CL, CUDA or WEBGPU"
+                "use DEV=CPU, PYTHON, PYTHON::sm_75, NPY, NULL, or enable the opencl, cuda or webgpu feature for CL, CUDA or WEBGPU"
                     .into(),
             ),
         }
@@ -104,7 +116,7 @@ impl Device {
             Self::Cl => crate::opencl::synchronize(),
             #[cfg(feature = "webgpu")]
             Self::WebGpu => crate::webgpu::synchronize(),
-            Self::Cpu | Self::Npy | Self::Disk | Self::Null => Ok(()),
+            Self::Cpu | Self::Python(_) | Self::Npy | Self::Disk | Self::Null => Ok(()),
         }
     }
 }

@@ -35,7 +35,7 @@ impl Buffer {
 
     pub(crate) fn copy_to(&self, device: Device) -> Result<Self> {
         match device {
-            Device::Cpu | Device::Npy => match self {
+            Device::Cpu | Device::Npy | Device::Python(_) => match self {
                 Self::Cpu(data) => Ok(Self::Cpu(data.clone())),
                 _ => Ok(Self::Cpu(Rc::new(self.read()?))),
             },
@@ -250,6 +250,8 @@ pub(crate) struct Program {
 
 enum Executable {
     Cpu(Kernel),
+    Python(Kernel),
+    EmulateMma(crate::mma::Layout),
     #[cfg(feature = "clang")]
     Clang(crate::clang::Program),
     DiskRange(usize, usize),
@@ -265,8 +267,7 @@ enum Executable {
 
 /// Kernel selection and fusion happen before compilation or device access.
 pub(crate) enum Plan {
-    #[cfg(feature = "cuda")]
-    Mma(crate::cuda::Mma),
+    Mma(crate::mma::Mma),
     Custom(Tensor),
     Disk(Tensor),
     Scalar(Kernel, Device, Vec<Tensor>),
@@ -280,10 +281,13 @@ impl Plan {
         if matches!(t.0.op, Op::Custom(_)) {
             return Self::Custom(t.clone());
         }
-        #[cfg(feature = "cuda")]
-        if t.device() == Device::Cuda
-            && let Some(mma) = crate::cuda::Mma::recognize(t)
-        {
+        let supports_mma = match t.device() {
+            #[cfg(feature = "cuda")]
+            Device::Cuda => true,
+            Device::Python(crate::PythonTarget::Sm75) => true,
+            _ => false,
+        };
+        if supports_mma && let Some(mma) = crate::mma::Mma::recognize(t) {
             return Self::Mma(mma);
         }
         let (kernel, inputs) = Kernel::lower(t);
@@ -292,7 +296,6 @@ impl Plan {
 
     pub fn inputs(&self) -> &[Tensor] {
         match self {
-            #[cfg(feature = "cuda")]
             Self::Mma(mma) => &mma.inputs,
             Self::Custom(t) | Self::Disk(t) => &t.0.src,
             Self::Scalar(_, _, inputs) => inputs,
@@ -310,14 +313,14 @@ impl Plan {
                 },
                 *d,
             ),
-            #[cfg(feature = "cuda")]
-            Self::Mma(_) => ("mma_m16n8k8", Device::Cuda),
+            Self::Mma(mma) => ("mma_m16n8k8", mma.inputs[0].device()),
             Self::Custom(t) => ("custom", t.device()),
             Self::Disk(_) => ("disk_range", Device::Disk),
         };
         let executable = match self {
             #[cfg(feature = "cuda")]
-            Self::Mma(mma) => Executable::Cuda(mma.compile()?),
+            Self::Mma(mma) if device == Device::Cuda => Executable::Cuda(mma.layout.compile()?),
+            Self::Mma(mma) => Executable::EmulateMma(mma.layout),
             Self::Disk(t) => {
                 let (start, len) = crate::storage::disk_range(&t)?;
                 Executable::DiskRange(start, len)
@@ -329,7 +332,9 @@ impl Plan {
                 match t.device() {
                     Device::Null => Executable::Null,
                     Device::Disk => unreachable!(),
-                    Device::Cpu | Device::Npy => Executable::Custom(kernel.clone(), t.nbytes()),
+                    Device::Cpu | Device::Npy | Device::Python(_) => {
+                        Executable::Custom(kernel.clone(), t.nbytes())
+                    }
                     #[cfg(feature = "webgpu")]
                     Device::WebGpu => {
                         let (src, threads) = kernel.webgpu(&t.0.src, &t)?;
@@ -364,6 +369,7 @@ impl Plan {
                     Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
                 }
                 Device::Cpu | Device::Npy => Executable::Cpu(kernel),
+                Device::Python(_) => Executable::Python(kernel),
                 #[cfg(feature = "webgpu")]
                 Device::WebGpu => {
                     Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
@@ -390,7 +396,23 @@ impl Program {
     }
 
     pub fn storage(&self) -> Option<(Device, usize)> {
-        self.executable.storage()
+        let bytes = match &self.executable {
+            Executable::Null | Executable::DiskRange(..) => return None,
+            Executable::EmulateMma(layout) => layout.bytes().ok()?,
+            Executable::Cpu(kernel) | Executable::Python(kernel) => {
+                kernel.size.checked_mul(kernel.dtype.itemsize())?
+            }
+            Executable::Custom(_, size) => *size,
+            #[cfg(feature = "clang")]
+            Executable::Clang(p) => p.bytes,
+            #[cfg(feature = "webgpu")]
+            Executable::WebGpu(p) => p.bytes,
+            #[cfg(feature = "opencl")]
+            Executable::Cl(p) => p.bytes,
+            #[cfg(feature = "cuda")]
+            Executable::Cuda(p) => p.size,
+        };
+        Some((self.device, bytes))
     }
 
     pub fn run(&self, inputs: &[Rc<Buffer>]) -> Result<Rc<Buffer>> {
@@ -409,25 +431,6 @@ impl Program {
 }
 
 impl Executable {
-    pub fn storage(&self) -> Option<(Device, usize)> {
-        Some(match self {
-            Self::Null | Self::DiskRange(..) => return None,
-            Self::Cpu(kernel) => (
-                Device::Cpu,
-                kernel.size.checked_mul(kernel.dtype.itemsize())?,
-            ),
-            Self::Custom(_, size) => (Device::Cpu, *size),
-            #[cfg(feature = "clang")]
-            Self::Clang(p) => (Device::Cpu, p.bytes),
-            #[cfg(feature = "webgpu")]
-            Self::WebGpu(p) => (Device::WebGpu, p.bytes),
-            #[cfg(feature = "opencl")]
-            Self::Cl(p) => (Device::Cl, p.bytes),
-            #[cfg(feature = "cuda")]
-            Self::Cuda(p) => (Device::Cuda, p.size),
-        })
-    }
-
     fn run_into(&self, inputs: &[Rc<Buffer>], reuse: Option<Buffer>) -> Result<Rc<Buffer>> {
         // A CPU copy to NPY may still share the underlying byte vector.
         fn cpu(reuse: Option<Buffer>, size: usize) -> Vec<u8> {
@@ -451,13 +454,22 @@ impl Executable {
             Self::Clang(program) => {
                 Buffer::Cpu(Rc::new(program.run(inputs, cpu(reuse, program.bytes))?))
             }
-            Self::Cpu(kernel) => {
+            Self::EmulateMma(layout) => {
+                let mut output = cpu(reuse, layout.bytes()?);
+                layout.emulate(inputs, &mut output)?;
+                Buffer::Cpu(Rc::new(output))
+            }
+            Self::Cpu(kernel) | Self::Python(kernel) => {
                 let size = kernel
                     .size
                     .checked_mul(kernel.dtype.itemsize())
                     .ok_or("output too large")?;
                 let mut output = cpu(reuse, size);
-                kernel.run_cpu(inputs, &mut output);
+                if matches!(self, Self::Python(_)) {
+                    kernel.interpret::<32>(inputs, &mut output);
+                } else {
+                    kernel.interpret::<1>(inputs, &mut output);
+                }
                 Buffer::Cpu(Rc::new(output))
             }
             Self::Custom(kernel, size) => {
@@ -593,53 +605,71 @@ impl Kernel {
         val
     }
 
-    fn run_cpu(&self, inputs: &[Rc<Buffer>], out: &mut [u8]) {
+    // A scalar CPU evaluates one element at a time. The PYTHON target
+    // instead steps a whole warp through each instruction in lockstep.
+    fn interpret<const W: usize>(&self, inputs: &[Rc<Buffer>], out: &mut [u8]) {
         let size = self.dtype.itemsize();
-        let mut indices = vec![(0, true); self.views.len() + 1];
-        let mut v = vec![Scalar::Int(0); self.code.len()];
-        for (gid, result) in out.chunks_exact_mut(size).enumerate() {
-            let mut acc = self
-                .reduce
-                .map_or(Scalar::Int(0), |op| op.identity(self.dtype));
+        let mut indices = vec![[(0, true); W]; self.views.len() + 1];
+        let mut v = vec![[Scalar::Int(0); W]; self.code.len()];
+        let identity = self
+            .reduce
+            .map_or(Scalar::Int(0), |op| op.identity(self.dtype));
+        for (warp, dest) in out.chunks_mut(W * size).enumerate() {
+            let active = dest.len() / size;
+            let mut acc = [identity; W];
             for r in 0..self.count {
-                indices[0].0 = r * self.size + gid;
+                for (lane, idx) in indices[0][..active].iter_mut().enumerate() {
+                    idx.0 = r * self.size + warp * W + lane;
+                }
                 for (j, view) in self.views.iter().enumerate() {
-                    indices[j + 1] = view.index(indices[view.parent].0);
+                    let (parents, child) = indices.split_at_mut(j + 1);
+                    for (idx, parent) in child[0][..active].iter_mut().zip(&parents[view.parent]) {
+                        *idx = view.index(parent.0);
+                    }
                 }
                 for (j, &(dt, instr)) in self.code.iter().enumerate() {
-                    v[j] = match instr {
-                        Instr::Load(arg, idx) => match &*inputs[arg] {
-                            Buffer::Cpu(data) => dt.decode(&data[indices[idx].0 * dt.itemsize()..]),
-                            _ => unreachable!(),
-                        },
-                        Instr::Const(c) => c,
-                        Instr::Index(i) => Scalar::Int(indices[i].0 as i128),
-                        Instr::Cast(a) => dt.cast(v[a]),
-                        Instr::Unary(op, a) => dt.cast(eval_unary(op, v[a])),
-                        Instr::Binary(op, a, b) => dt.cast(eval_binary(op, v[a], v[b])),
-                        Instr::Where(c, a, b) => {
-                            if v[c].truth() {
-                                v[a]
-                            } else {
-                                v[b]
+                    for lane in 0..active {
+                        v[j][lane] = match instr {
+                            Instr::Load(arg, idx) => match &*inputs[arg] {
+                                Buffer::Cpu(data) => {
+                                    dt.decode(&data[indices[idx][lane].0 * dt.itemsize()..])
+                                }
+                                _ => unreachable!(),
+                            },
+                            Instr::Const(c) => c,
+                            Instr::Index(i) => Scalar::Int(indices[i][lane].0 as i128),
+                            Instr::Cast(a) => dt.cast(v[a][lane]),
+                            Instr::Unary(op, a) => dt.cast(eval_unary(op, v[a][lane])),
+                            Instr::Binary(op, a, b) => {
+                                dt.cast(eval_binary(op, v[a][lane], v[b][lane]))
                             }
-                        }
-                        Instr::Mask(idx, a) => {
-                            if indices[idx].1 {
-                                v[a]
-                            } else {
-                                dt.cast(Scalar::Int(0))
+                            Instr::Where(c, a, b) => {
+                                if v[c][lane].truth() {
+                                    v[a][lane]
+                                } else {
+                                    v[b][lane]
+                                }
                             }
-                        }
+                            Instr::Mask(idx, a) => {
+                                if indices[idx][lane].1 {
+                                    v[a][lane]
+                                } else {
+                                    dt.cast(Scalar::Int(0))
+                                }
+                            }
+                        };
+                    }
+                }
+                for (val, &x) in acc[..active].iter_mut().zip(v.last().unwrap()) {
+                    *val = match self.reduce {
+                        None => x,
+                        Some(op) => self.dtype.cast(eval_binary(op.binary(), *val, x)),
                     };
                 }
-                let x = *v.last().unwrap();
-                acc = match self.reduce {
-                    None => x,
-                    Some(op) => self.dtype.cast(eval_binary(op.binary(), acc, x)),
-                };
             }
-            self.dtype.encode(acc, result);
+            for (x, result) in acc.iter().zip(dest.chunks_exact_mut(size)) {
+                self.dtype.encode(*x, result);
+            }
         }
     }
 }

@@ -3,6 +3,7 @@ use rustygrad::{Device, Result, ScatterReduce, Tensor};
 fn devices() -> impl Iterator<Item = Device> {
     [
         Device::Cpu,
+        Device::Python(rustygrad::PythonTarget::Generic),
         #[cfg(feature = "cuda")]
         Device::Cuda,
         #[cfg(feature = "opencl")]

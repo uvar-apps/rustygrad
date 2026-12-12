@@ -112,6 +112,8 @@ fn label(device: Device) -> &'static str {
     match device {
         Device::Cpu => "CPU",
         Device::Npy => "NPY",
+        Device::Python(crate::PythonTarget::Generic) => "PYTHON",
+        Device::Python(crate::PythonTarget::Sm75) => "PYTHON::sm_75",
         Device::Null => "NULL",
         Device::Disk => "DISK",
         #[cfg(feature = "cuda")]

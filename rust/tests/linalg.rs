@@ -3,6 +3,7 @@ use rustygrad::{Device, Result, Tensor};
 fn devices() -> Vec<Device> {
     vec![
         Device::Cpu,
+        Device::Python(rustygrad::PythonTarget::Generic),
         #[cfg(feature = "cuda")]
         Device::Cuda,
         #[cfg(feature = "opencl")]

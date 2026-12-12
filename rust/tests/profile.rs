@@ -5,6 +5,7 @@ use std::process::Command;
 fn profile_eager_and_compiled() -> Result<()> {
     for d in [
         Device::Cpu,
+        Device::Python(rustygrad::PythonTarget::Generic),
         #[cfg(feature = "cuda")]
         Device::Cuda,
         #[cfg(feature = "opencl")]

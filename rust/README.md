@@ -25,6 +25,8 @@ DEV=WEBGPU cargo run --release --features webgpu --example xor
 RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 ```
 
+`DEV=PYTHON` runs the Rust instruction interpreter with 32 lanes. `DEV=PYTHON::sm_75` also emulates the register layout of aligned Turing tensor products. Both run on the host and work without a Python installation. Select `DEV=CUDA` to run on the GPU.
+
 Set `DEBUG=4` to print CUDA C or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
 
 On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and emits [16 by 8 by 8 Tensor Core operations](src/cuda/mma.cu) with float32 accumulation. The row count must be divisible by 16 and the column and contraction lengths by 8. Use `x.matmul_dtype(&w, DType::F32)` to keep the result in float32. The default returns the promoted input type. Set `TC=0` before compilation to use scalar kernels. The two paths can round products differently.
@@ -147,4 +149,4 @@ cargo clippy --all-targets --all-features -- -D warnings
 python -m rust.inventory
 ```
 
-The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/reference.py) on the corresponding device for CPU, CUDA and OpenCL. The WebGPU test uses Python CPU as its reference. They compare shapes, seeded values, forward outputs, gradients and optimizer updates. For CPU comparisons alone use `cargo test --test parity -- --ignored --test-threads=12`. [GGUF tests](tests/gguf.rs) compare all 22 quantization formats against the Python CPU implementation. The IQ lookup data is checked in. Regenerate it with `python -m rust.ggml_tables` if the upstream constants change.
+The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/reference.py) on the corresponding device for CPU, PYTHON, CUDA and OpenCL. The WebGPU test uses Python CPU as its reference. They compare shapes, seeded values, forward outputs, gradients and optimizer updates. For CPU comparisons alone use `cargo test --test parity -- --ignored --test-threads=12`. [GGUF tests](tests/gguf.rs) compare all 22 quantization formats against the Python CPU implementation. The IQ lookup data is checked in. Regenerate it with `python -m rust.ggml_tables` if the upstream constants change.
