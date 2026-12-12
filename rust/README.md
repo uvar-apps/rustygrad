@@ -13,6 +13,10 @@ Run commands from the repository root. The default CPU backend interprets tensor
 | `serve` | Local chat service, template rendering, tool call parsing and streaming | A trusted local checkpoint |
 | `hevc` | Annex B video decoding to NV12 with FFmpeg | FFmpeg development libraries, pkg-config and libclang. CUDA decoding also needs CUVID support in FFmpeg and the NVIDIA driver |
 
+## Capture a CUDA graph with variable dimensions
+
+Use [DynamicJit](SYMBOLIC.md) to compile a fixed expression once and change input sizes, offsets and scalar parameters at replay. The guide includes a differentiable example and a comparison with Python tinygrad’s compiler. Use `SymbolicJit` when the capture closure needs concrete sizes or CUDA writes.
+
 ## Start with XOR
 
 Use a current stable Rust toolchain with the 2024 edition. These commands train the same two-layer network on each backend.

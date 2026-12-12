@@ -35,6 +35,7 @@ fn main() -> Result<()> {
 | [Mutation](src/cuda/store.rs) | CUDA-backed assignments write through reshape, permutation, flip, shrink, bitcast, padding and disjoint windows. TinyJit records writes in capture order, including writes omitted from its outputs. | Repeated expansion and overlapping windows reject writes. Assignments are lazy. Realize the assigned tensor before reading an existing alias outside JIT. Already materialized independent results keep their previous values. |
 | [Compiler](src/cuda/compiler.rs) and [cache](src/cuda/cache.rs) | NVRTC and NVCC compilation, PTX specialization, PTX assembly, cubin loading and disassembly, typed pointer and scalar arguments, 3D launch and dynamic shared memory | Kernel launches and cubin loading require the caller to uphold the documented unsafe contracts. The adapter retains linked modules for the process lifetime. |
 | [PTX](src/cuda/ptx.rs) | Direct scalar lowering includes masks, movement, arithmetic, reductions, casts, compact floats, integer powers and Threefry | CUDA C via NVRTC handles expressions without a direct lowering, including sine and cosine, floating powers, some double-precision math, wide indexing and specialized tiled kernels. CUDA libdevice handles trigonometric argument reduction for large values. A PTX target can therefore require NVRTC. |
+| [Symbolic compiler](SYMBOLIC.md) | Bind output sizes, scalar values, masks, offsets, strides and reduction counts without recompiling a `DynamicJit` graph. Plan storage per binding. | Single local device. CUDA C handles symbolic kernels and fused reduction consumers even when direct PTX is selected. Dynamic graphs have a restricted operation set. |
 | [Kernel selection](src/cuda/search.rs) | Fusion, tiled matrix products, Tensor Cores, split reductions and optional CUDA-event timing of alternative schedules | Search covers general scalar launches and selected alternative reductions. It covers a subset of Python's beam search, rewrite and symbolic scheduling space. [Compatibility](COMPATIBILITY.md) lists broader tensor, JIT and model limits. |
 
 Use `Tensor::cuda_buffer()` and `Tensor::from_cuda_buffer` to exchange Rust-managed storage. For a foreign allocation, retain the real owner in `CudaBuffer::from_external` and synchronize the producer before import. After a write, synchronize the target before using the pointer on an unrelated stream. The [native tests](tests/cuda_runtime.rs) demonstrate storage lifetimes, cross-stream ordering, rebinding and launching a custom kernel.
@@ -43,7 +44,7 @@ Use `Tensor::cuda_buffer()` and `Tensor::from_cuda_buffer` to exchange Rust-mana
 
 | Setting | Effect |
 | --- | --- |
-| `BEAM=N` with N positive | Time 32, 64, 128 and 256 thread blocks on first execution of a generated scalar program. For eligible reductions, also try the other serial or block reduction strategy. Retest up to N finalists when more than one remains. Each compiled program retains its winner for replay. Custom kernels, stores and copies are excluded from probing. |
+| `BEAM=N` with N positive | Time 32, 64, 128 and 256 thread blocks on first execution of a generated scalar program. For eligible reductions, also try the other serial or block reduction strategy. For flat FP32 CUDA C expressions, try two- and four-wide loads and stores when the element count permits. Retest up to N finalists when more than one remains. Each compiled program retains its winner for replay. Custom kernels, stores and copies are excluded from probing. |
 | `NOOPT=1` | Disable CUDA specialization, block reductions, splitting and launch tuning. The general scalar compiler still fuses elementwise operations. |
 | `TC=0` | Disable half-precision Tensor Core selection. |
 | `SPLIT_REDUCEOP=0` | Disable split reductions. `REDUCEOP_SPLIT_THRESHOLD` sets the minimum contraction length, default 32768. `REDUCEOP_SPLIT_SIZE` caps the intermediate element count by a power of two, default exponent 22. |
@@ -56,7 +57,7 @@ Use `Tensor::cuda_buffer()` and `Tensor::from_cuda_buffer` to exchange Rust-mana
 Activate the reference environment described in [the README](README.md#verify). Run the following commands at the repository root.
 
 ```sh
-cargo test --features cuda --test cuda --test cuda_runtime --test parity -- --include-ignored --test-threads=12
+cargo test --features cuda --test cuda --test cuda_runtime --test symbolic --test parity -- --include-ignored --test-threads=12
 cargo test --all-features --no-fail-fast -- --include-ignored --test-threads=12
 DEV=CUDA python -m rust.bench --check-speed
 ```
@@ -72,7 +73,7 @@ compute-sanitizer --tool racecheck --target-processes application-only --error-e
   "$test_binary" --include-ignored --test-threads=12 --skip intentional_cuda_api_errors
 ```
 
-Memcheck reported zero errors across `cuda_runtime`, `cuda`, `core`, `dtype`, `indexing`, `linalg`, `interpreter`, `parity` and `multi`. Racecheck reported zero hazards across `cuda_runtime`, `cuda` and `core`. Both tools also ran the launch search directly with the following environment so the measured kernels run in the instrumented process.
+The [symbolic update](VALIDATION.md#native-symbolic-execution-on-12-december-2026) reran both tools on `symbolic`, `cuda_runtime` and `core`. In the prior validation, memcheck reported zero errors across `cuda_runtime`, `cuda`, `core`, `dtype`, `indexing`, `linalg`, `interpreter`, `parity` and `multi`. Racecheck reported zero hazards across `cuda_runtime`, `cuda` and `core`. Both tools also ran the launch search directly with the following environment so the measured kernels run in the instrumented process.
 
 ```sh
 for mode in memcheck racecheck; do

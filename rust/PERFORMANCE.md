@@ -1,6 +1,6 @@
 # CUDA performance against Python tinygrad
 
-On 12 December 2026 the optimized Rust build had lower median warm replay time on all 11 workloads below. The measured speedups were 1.97× to 26.19× with ten replays per sample and 2.61× to 18.34× with one synchronized replay per sample. These comparisons cover CUDA dispatch and execution for the listed shapes on one laptop. They leave cold compilation, transfers, full training throughput, other devices and other shapes unmeasured.
+On 12 December 2026 the optimized Rust build had lower median warm replay time on all 12 workloads below. The measured speedups were 2.01× to 37.25× with ten replays per sample and 2.97× to 22.96× with one synchronized replay per sample. These comparisons cover CUDA dispatch and execution for the listed shapes on one laptop. They leave cold compilation, transfers, full training throughput, other devices and other shapes unmeasured.
 
 ## Reproduce
 
@@ -11,9 +11,9 @@ DEV=CUDA python -m rust.bench --check-speed
 DEV=CUDA python -m rust.bench --check-speed --repeats 1
 ```
 
-The [Python driver](bench.py) uses the local tinygrad checkout and builds the [Rust executable](examples/bench_compare.rs) in release mode. Both use TinyJit and identical inputs generated with NumPy seed 42. For FP16, the values are rounded to half before sharing. Each implementation makes ten untimed calls with inputs on the GPU and synchronizes. The clock covers repeated calls and a final CUDA synchronization per sample. Each cell below gives the median of 21 samples, divided by the number of calls in each sample. The timings include host dispatch, which can dominate short workloads. Timing excludes compilation, warmup, loading, input transfers and reading back the result.
+The [Python driver](bench.py) uses the local tinygrad checkout and builds the [Rust executable](examples/bench_compare.rs) in release mode. Both use identical inputs generated with NumPy seed 42. Fixed-shape cases use TinyJit. The changing-width case compares Rust `DynamicJit` with Python `TinyJit`. For FP16, the values are rounded to half before sharing. Each implementation makes ten untimed calls with inputs on the GPU and synchronizes. The clock covers repeated calls and a final CUDA synchronization per sample. Each cell below gives the median of 21 samples, divided by the number of calls in each sample. The timings include host dispatch, which can dominate short workloads. Timing excludes compilation, warmup, loading, input transfers and reading back the result.
 
-The driver checks shapes, FP32 output dtype and every output value. It allows a relative error of 1e-5 plus the per-workload absolute tolerances in the driver to accommodate floating-point reduction order. The speed check is optional and fails if any selected Rust median exceeds Python's. Use positional case names to run a subset.
+The driver checks shapes, FP32 output dtype and every output value, including all four widths of the symbolic case after timing. It allows a relative error of 1e-5 plus the per-workload absolute tolerances in the driver to accommodate floating-point reduction order. The speed check is optional and fails if any selected Rust median exceeds Python's. Use positional case names to run a subset.
 
 Hardware was a GeForce RTX 2070 Max-Q with 8,192 MiB, compute capability 7.5, NVIDIA driver 615.71.09 and CUDA 13.3.73 on CachyOS. The tests used Rust 1.98.1, Python 3.13.14, the Rust implementation at `ea1f7625e` and the unchanged Python tinygrad tree at `ed46a0d7e`. GPU clocks were dynamic. The driver ran Python first for each case. The two repeat settings came from separate runs, so clock changes and thermal conditions can affect the numbers.
 
@@ -23,23 +23,25 @@ Times are microseconds per replay. Speedup and maximum absolute error refer to t
 
 | Case | Python ×10 | Rust ×10 | Speedup | Max abs error | Python ×1 | Rust ×1 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `half256` | 216.90 | 8.28 | 26.19× | 0 | 237.84 | 12.97 |
-| `half1024` | 263.31 | 111.04 | 2.37× | 0 | 442.88 | 115.94 |
-| `half_t` | 337.80 | 171.60 | 1.97× | 0 | 405.65 | 111.10 |
-| `float` | 2779.64 | 908.12 | 3.06× | 0 | 2989.30 | 671.47 |
-| `affine` | 205.09 | 38.40 | 5.34× | 0 | 245.55 | 43.35 |
-| `rows` | 165.69 | 12.11 | 13.68× | 1.38e-05 | 190.56 | 16.94 |
-| `sum` | 175.73 | 12.54 | 14.01× | 0.000214 | 195.08 | 17.08 |
-| `softmax` | 207.40 | 27.01 | 7.68× | 4.66e-10 | 269.84 | 31.71 |
-| `conv` | 233.80 | 43.28 | 5.40× | 0 | 285.43 | 49.80 |
-| `classifier` | 399.53 | 147.63 | 2.71× | 1.49e-08 | 469.26 | 113.37 |
-| `weight_grad` | 658.20 | 202.66 | 3.25× | 0 | 648.98 | 248.26 |
+| `half256` | 167.71 | 15.41 | 10.88× | 0 | 189.56 | 11.97 |
+| `half1024` | 438.71 | 165.33 | 2.65× | 0 | 397.33 | 113.01 |
+| `half_t` | 295.40 | 147.16 | 2.01× | 0 | 394.92 | 120.84 |
+| `float` | 2613.81 | 847.84 | 3.08× | 0 | 3175.38 | 640.21 |
+| `affine` | 174.35 | 38.37 | 4.54× | 0 | 199.36 | 42.21 |
+| `rows` | 145.04 | 11.88 | 12.21× | 1.38e-05 | 173.23 | 15.85 |
+| `sum` | 148.89 | 12.27 | 12.13× | 0.000214 | 168.58 | 15.96 |
+| `softmax` | 162.51 | 26.98 | 6.02× | 4.66e-10 | 239.18 | 30.97 |
+| `conv` | 197.38 | 42.50 | 4.64× | 0 | 242.19 | 46.74 |
+| `classifier` | 319.83 | 133.63 | 2.39× | 1.49e-08 | 427.02 | 106.50 |
+| `weight_grad` | 614.46 | 200.15 | 3.07× | 0 | 607.81 | 204.91 |
+| `symbolic` | 207.90 | 5.58 | 37.25× | 0.0115 | 227.24 | 9.90 |
 
 - `half256` and `half1024` multiply square FP16 matrices with FP32 accumulation. `half_t` multiplies a 512 × 1024 matrix by the transpose of 1536 × 1024 FP16 weights. `float` multiplies square 1024 × 1024 FP32 matrices.
 - `affine`, `rows`, `sum` and `softmax` use 1024 × 1024 FP32 inputs. The operations are ReLU of 1.5x + y, last-axis sum, total sum and last-axis softmax.
 - `conv` applies 32 filters of size 16 × 3 × 3 and ReLU to an 8 × 16 × 28 × 28 FP32 input.
 - `classifier` runs 64 grayscale 28 × 28 images through two convolutions with 16 and 32 channels, each followed by ReLU and 2 × 2 max pooling, then an 800 × 10 projection and softmax. It uses synthetic inputs and weights.
 - `weight_grad` computes the gradient with respect to W of the mean squared ReLU of XW. X and W are 512 × 512 FP32 matrices.
+- `symbolic` adds one to a prefix of each row in a 64 × 4096 FP32 buffer and sums each prefix. The width cycles through 17, 257, 1024 and 4096. Both benchmarks prepare the four bound values before timing. Rust resolves expressions, plans storage and launches on every call. The maximum absolute difference of 0.0115 occurred in a sum of roughly 4096 terms and passed the relative tolerance.
 
 Short workloads are particularly sensitive to dispatch overhead and clock changes. For example, an earlier run at `4e7ee086f` measured 199.13 µs for Python and 13.06 µs for Rust on `half256`, a 15.25× ratio. The table reports the final run. The replay ratios include host overhead and should not be extrapolated to raw GPU throughput.
 
@@ -67,13 +69,16 @@ To reproduce this run, build the earlier code with the same benchmark example. C
 mkdir -p target
 before=$(mktemp -d "$PWD/target/perf-baseline.XXXXXX")
 git archive f6a304891 Cargo.toml Cargo.lock rust | tar -x -C "$before"
-cp rust/examples/bench_compare.rs "$before/rust/examples/"
+git show fb791abc8:rust/examples/bench_compare.rs > "$before/rust/examples/bench_compare.rs"
 cargo build --manifest-path "$before/Cargo.toml" --target-dir "$before/target" \
   --locked --release --features cuda --example bench_compare
-DEV=CUDA python -m rust.bench --baseline "$before/target/release/examples/bench_compare" --check-speed
+DEV=CUDA python -m rust.bench --baseline "$before/target/release/examples/bench_compare" --check-speed \
+  half256 half1024 half_t float affine rows sum softmax conv classifier weight_grad
 ```
 
 ## Compiler coverage
+
+The [symbolic compiler](SYMBOLIC.md) resolves expressions at launch and reuses compiled functions across shape changes. Fixed and symbolic CUDA schedules can fuse a single-use reduction with a pointwise consumer. The optional `BEAM` search includes two- and four-wide FP32 vector candidates for aligned flat expressions. Scalar and four-wide affine kernels had similar warm medians near 38.4 µs in alternating trials on this GPU, so the default uses scalar loads for that case.
 
 The [JIT pass](src/jit/opt.rs) shares pure subexpressions across outputs and simplifies adjacent views. The [scheduler](src/engine.rs) splits large reductions with few outputs. The [C renderer](src/cstyle.rs) narrows indices when every address fits and uses warp shuffles for CUDA FP32 sums and maxima.
 
