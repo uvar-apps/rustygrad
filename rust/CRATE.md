@@ -2,13 +2,15 @@
 
 Rustygrad is a native Rust port of [tinygrad](https://github.com/tinygrad/tinygrad) for lazy tensor computation, automatic differentiation, training and inference. The default CPU backend runs without Python or a GPU toolkit.
 
+Version 0.3.0 adds persistent worker threads and AVX-512 kernels for matrix multiplication and grouped convolution to the optional Clang backend. See the [CPU guide and Strix Halo benchmarks](https://github.com/uvar-apps/rustygrad/blob/main/rust/CPU.md).
+
 ## Differentiate a tensor
 
 Add the package to your project’s `Cargo.toml`. The library name is `rustygrad`.
 
 ```toml
 [dependencies]
-rustygrad = { package = "rustygrad-rs", version = "0.2.0" }
+rustygrad = { package = "rustygrad-rs", version = "0.3.0" }
 ```
 
 For a sum of squares, the derivative of each term is twice its input. Reading the gradient with `to_vec()` evaluates the graph.
@@ -27,13 +29,15 @@ fn main() -> Result<()> {
 
 ## Optional features
 
+For compiled CPU execution, add `features = ["clang"]` to the dependency above and run `RUSTYGRAD_CPU=clang cargo run --release`. The backend detects AVX-512F and F16C at runtime on x86-64. Other CPUs use general Clang kernels. Set `RAYON_NUM_THREADS` before starting the process to tune parallelism.
+
 To run the example on NVIDIA hardware, add `features = ["cuda"]` to the dependency above and append `.to(rustygrad::Device::Cuda)` to the construction of `x`. For AMD, use `features = ["rocm"]` and `rustygrad::Device::Rocm`.
 
 | Feature | Backend or capability | Requirements |
 | --- | --- | --- |
 | [`cuda`](https://github.com/uvar-apps/rustygrad/blob/main/rust/CUDA.md) | NVIDIA GPU kernels and graphs | CUDA toolkit with `nvcc` on PATH, NVRTC and NVIDIA driver |
 | [`rocm`](https://github.com/uvar-apps/rustygrad/blob/main/rust/ROCM.md) | AMD GPU kernels and graphs | Linux, HIP, HIPRTC and rocBLAS |
-| `clang` | Compiled CPU kernels with `RUSTYGRAD_CPU=clang` | Clang on PATH |
+| [`clang`](https://github.com/uvar-apps/rustygrad/blob/main/rust/CPU.md) | Parallel compiled CPU kernels | Clang on PATH and shared library support |
 | `opencl` | OpenCL C kernels | OpenCL loader and GPU driver with fp64 support |
 | `webgpu` | WGSL kernels | Vulkan driver |
 | `serve` | Local chat server and streaming API | A trusted model checkpoint |

@@ -1,6 +1,6 @@
 # Native CPU execution
 
-The default CPU backend interprets Rust’s lowered tensor instructions. The optional [Clang backend](src/clang.rs) compiles kernels for the host, caches them in memory and reuses worker threads. The AVX-512 kernels and CPU benchmark described here are development changes after the 0.2.0 crate.
+The default CPU backend interprets Rust’s lowered tensor instructions. The optional [Clang backend](src/clang.rs) compiles kernels for the host and caches them in memory. Version 0.3.0 adds persistent worker threads, AVX-512 kernels and a CPU benchmark against Python tinygrad.
 
 ## Run on a CPU
 

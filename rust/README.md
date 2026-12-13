@@ -2,7 +2,7 @@
 
 The native Rust crate in this checkout supports lazy tensor computation, gradients, training and inference. It runs independently of Python. **The repository port is incomplete.** See [compatibility and gaps](COMPATIBILITY.md) for the limits of each subsystem, [validation](VALIDATION.md) for the measured results and [the generated inventory](COVERAGE.md) for public name comparisons.
 
-The Cargo package is `rustygrad-rs`. Import it as `rustygrad` in Rust code. See the [crate README](CRATE.md) for the dependency declaration and a gradient example. To use this checkout before publication, set `rustygrad = { package = "rustygrad-rs", path = "/path/to/rustygrad/rust" }` under `[dependencies]`.
+Install [rustygrad-rs](https://crates.io/crates/rustygrad-rs) with `cargo add rustygrad-rs@0.3.0`. Import it as `rustygrad` in Rust code. See the [crate README](CRATE.md) for the dependency declaration and a gradient example. To use a local checkout, set `rustygrad = { package = "rustygrad-rs", path = "/path/to/rustygrad/rust" }` under `[dependencies]`.
 
 Run commands from the repository root. The default CPU backend interprets tensor operations in Rust. Optional Cargo features enable native compilation and hardware backends.
 
@@ -177,15 +177,16 @@ The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/refere
 
 ## Package for crates.io
 
-Keep the version in [Cargo.toml](Cargo.toml) and [the crate README](CRATE.md) in sync. From a clean checkout, inspect the file list, run Cargo’s publication checks, then test the chat server from the unpacked archive.
+Update [Cargo.toml](Cargo.toml), the workspace lockfile and [the crate README](CRATE.md) together. From a clean checkout, inspect the file list, build the archive and run Cargo’s publication checks. The commands below use Bash and Cargo’s default target directory.
 
 ```sh
 cargo package --list --locked -p rustygrad-rs
+cargo package --locked -p rustygrad-rs
 cargo publish --dry-run --locked -p rustygrad-rs
 version=$(cargo pkgid -p rustygrad-rs | cut -d# -f2 | cut -d@ -f2)
-cargo test --manifest-path "target/package/rustygrad-rs-$version/Cargo.toml" --locked --features serve -- --test-threads=12
+RUSTYGRAD_CPU=clang cargo test --manifest-path "target/package/rustygrad-rs-$version/Cargo.toml" --locked --features clang,serve -- --test-threads=12
 ```
 
 Cargo copies the license and chat assets from their symlink targets into the archive. Run the ignored Python comparison tests from the repository checkout.
 
-For the first release, verify the account email and create a [crates.io API token](https://crates.io/settings/tokens) with permission to publish a new crate. Run `cargo login` and enter the token at the local prompt. When ready to make the version public, run `cargo publish --locked -p rustygrad-rs`. Published versions cannot be overwritten. See the [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html).
+Before publishing, verify that GitHub’s default branch is `main` and that the local commit, remote `main`, release tag and archive’s `.cargo_vcs_info.json` all identify the same commit. Authenticate with `cargo login` if needed. Run `cargo publish --locked -p rustygrad-rs` for the approved release. Check the registry checksum against the archive and test installation from a new project. Published versions cannot be overwritten. See the [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html).
