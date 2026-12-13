@@ -2,12 +2,7 @@
 use crate::{DType, Device, Element, Result, Tensor, engine::Buffer};
 use ndarray::ArrayD;
 use ndarray_npy::{ReadableElement, WritableElement};
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom, Write},
-    path::Path,
-    rc::Rc,
-};
+use std::{fs::File, io::Write, path::Path, rc::Rc};
 
 pub(crate) struct Disk {
     file: Rc<File>,
@@ -36,10 +31,16 @@ impl Disk {
         })
     }
     pub fn read(&self) -> Result<Vec<u8>> {
-        let mut file = self.file.as_ref();
-        file.seek(SeekFrom::Start(self.offset))?;
         let mut data = vec![0u8; self.len];
-        file.read_exact(&mut data)?;
+        #[cfg(unix)]
+        std::os::unix::fs::FileExt::read_exact_at(self.file.as_ref(), &mut data, self.offset)?;
+        #[cfg(not(unix))]
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file = self.file.as_ref();
+            file.seek(SeekFrom::Start(self.offset))?;
+            file.read_exact(&mut data)?;
+        }
         Ok(data)
     }
 }
@@ -81,6 +82,23 @@ impl Tensor {
             DType::U8,
         ))
     }
+    /// Return an owned file handle, starting byte offset and byte count for a
+    /// contiguous disk tensor. Nested disk views include all parent offsets.
+    /// This realizes the disk view without reading its bytes into memory.
+    /// Use positioned I/O on the handle and keep reads inside the returned range.
+    /// The handle shares its open file description with the tensor.
+    #[cfg(unix)]
+    pub fn file_range(&self) -> Result<(File, u64, usize)> {
+        if self.device() != Device::Disk {
+            return Err("expected a disk tensor".into());
+        }
+        let storage = self.buffer()?;
+        let Buffer::Disk(view) = storage.as_ref() else {
+            return Err("expected file-backed storage".into());
+        };
+        Ok((view.file.try_clone()?, view.offset, view.len))
+    }
+
     /// Write raw little-endian storage to a file and return a typed disk view.
     pub fn to_file(&self, path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();

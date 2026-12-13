@@ -226,3 +226,27 @@ fn storage_devices_and_disk_range_replay() -> Result<()> {
     assert!(null.to_vec().is_err());
     Ok(())
 }
+
+#[test]
+#[cfg(unix)]
+fn positioned_reads_of_nested_disk_views() -> Result<()> {
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        os::unix::fs::FileExt,
+    };
+
+    let mut source = tempfile::NamedTempFile::new()?;
+    source.write_all(b"0123456789")?;
+    let parent = Tensor::from_file(source.path())?.narrow(0, 2, 6);
+    let view = parent.narrow(0, 1, 3);
+    let (mut file, offset, len) = view.file_range()?;
+    assert_eq!((offset, len), (3, 3));
+    let mut data = [0; 3];
+    file.read_exact_at(&mut data, offset)?;
+    assert_eq!(data, *b"345");
+    file.seek(SeekFrom::End(0))?;
+    assert_eq!(parent.to_bytes()?, b"234567");
+    assert_eq!(file.stream_position()?, 10);
+    assert!(Tensor::from([0.0]).file_range().is_err());
+    Ok(())
+}
