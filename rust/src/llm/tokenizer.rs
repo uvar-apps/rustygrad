@@ -418,6 +418,13 @@ impl SimpleTokenizer {
         }
         Ok(())
     }
+    /// Encode message text as ordinary vocabulary, including literal control-token spellings.
+    pub fn encode_ordinary(&self, text: &str) -> Result<Vec<u32>> {
+        let mut ids = Vec::new();
+        self.sentence(text, &mut ids)?;
+        Ok(ids)
+    }
+
     pub fn encode(&self, text: &str) -> Result<Vec<u32>> {
         let mut ids = vec![];
         let mut start = 0;
