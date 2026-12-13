@@ -1,5 +1,7 @@
 //! Sliding windows, pooling and convolution use movement and reduction
 //! primitives so they share the same code generation and gradient rules.
+#[cfg(any(feature = "cuda", feature = "rocm", feature = "clang"))]
+pub(crate) mod plan;
 use crate::Tensor;
 use crate::tensor::{Op, Reduce, axis_index, numel};
 

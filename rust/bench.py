@@ -1,4 +1,4 @@
-"""Compare warm GPU TinyJit replay, including dispatch, against this checkout of tinygrad."""
+"""Compare warm CPU or GPU replay, including dispatch, against this checkout of tinygrad."""
 import argparse, itertools, json, os, statistics, subprocess, tempfile, time
 from pathlib import Path
 import numpy as np
@@ -94,7 +94,7 @@ if __name__ == "__main__":
   parser.add_argument('--samples', type=int, default=21)
   parser.add_argument('--repeats', type=int, default=10)
   parser.add_argument('--binary', type=Path, help='existing Rust benchmark executable, otherwise build it')
-  parser.add_argument('--baseline', type=Path, help='also validate and time an older bench_compare executable')
+  parser.add_argument('--baseline', type=Path, help='also validate and time an earlier benchmark executable for this backend')
   parser.add_argument('--check-speed', action='store_true', help='exit with an error if any median exceeds Python')
   parser.add_argument('cases', nargs='*', help=', '.join(cases))
   args = parser.parse_args()
@@ -102,9 +102,12 @@ if __name__ == "__main__":
   for case in args.cases:
     if case not in cases: parser.error(f"unknown case {case!r}")
   dev = os.getenv("DEV", "CUDA")
-  if dev not in ("CUDA", "HIP", "KFD+AMD"): parser.error("set DEV=CUDA, HIP or KFD+AMD")
-  backend = "CUDA" if dev == "CUDA" else Device.DEFAULT
-  feature, example = ("cuda", "bench_compare") if dev == "CUDA" else ("rocm", "bench_rocm")
+  if dev not in ("CPU", "CUDA", "HIP", "KFD+AMD"): parser.error("set DEV=CPU, CUDA, HIP or KFD+AMD")
+  backend = dev if dev in ("CPU", "CUDA") else Device.DEFAULT
+  if dev == "CPU":
+    feature, example = "clang", "bench_cpu"
+    os.environ["RUSTYGRAD_CPU"] = "clang"
+  else: feature, example = ("cuda", "bench_compare") if dev == "CUDA" else ("rocm", "bench_rocm")
   if args.binary is None:
     subprocess.run(['cargo','build','--release','--features',feature,'--example',example], check=True)
     args.binary = Path(os.getenv('CARGO_TARGET_DIR', 'target'))/'release/examples'/example

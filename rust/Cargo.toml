@@ -25,7 +25,7 @@ cuda = ["dep:cudarc"]
 rocm = ["dep:libloading"]
 opencl = ["dep:opencl3"]
 hevc = ["dep:ffmpeg-next"]
-clang = ["dep:libloading"]
+clang = ["dep:libloading", "dep:rayon"]
 webgpu = ["dep:wgpu", "dep:pollster"]
 
 [dependencies]
@@ -49,6 +49,7 @@ ndarray-npy = { version = "0.11.0", default-features = false }
 opencl3 = { version = "0.12.4", optional = true }
 pollster = { version = "1.0.3", optional = true }
 prost = "0.14.6"
+rayon = { version = "1.11", optional = true }
 regex = "1.13.2"
 serde_json = "1.0.157"
 tar = "0.4.46"
@@ -67,6 +68,10 @@ required-features = ["serve"]
 [[example]]
 name = "bench_compare"
 required-features = ["cuda"]
+
+[[example]]
+name = "bench_cpu"
+required-features = ["clang"]
 
 [[example]]
 name = "cuda_backend"

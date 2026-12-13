@@ -1,5 +1,5 @@
-//! Rust half of the paired GPU replay benchmark. Run via python -m rust.bench.
-use super::GPU;
+//! Rust half of the paired replay benchmark. Run via python -m rust.bench.
+use super::DEVICE;
 use rustygrad::{DType, Result, Tensor, TinyJit};
 use std::{path::Path, time::Instant};
 
@@ -25,7 +25,7 @@ fn replay(
     for i in 1..10 {
         out = run(i)?;
     }
-    GPU.synchronize()?;
+    DEVICE.synchronize()?;
     if std::env::var_os("BENCH_PROFILE").is_some() {
         let (_, profile) = rustygrad::profile::capture(|| run(0))?;
         for event in profile.events {
@@ -43,7 +43,7 @@ fn replay(
         for i in 0..repeats {
             out = run(10 + sample * repeats + i)?;
         }
-        GPU.synchronize()?;
+        DEVICE.synchronize()?;
         times.push(start.elapsed().as_secs_f64() * 1e6 / repeats as f64);
     }
     if variants == 1 {
@@ -67,7 +67,7 @@ pub fn run() -> Result<()> {
     let dir = Path::new(dir);
     let dest = dir.join("result.npy");
     let load = |i| -> Result<Tensor> {
-        let x = Tensor::read_npy::<f32>(dir.join(format!("{i}.npy")))?.to(GPU);
+        let x = Tensor::read_npy::<f32>(dir.join(format!("{i}.npy")))?.to(DEVICE);
         if name.starts_with("half") {
             x.half()
         } else {
@@ -77,29 +77,41 @@ pub fn run() -> Result<()> {
     };
     let a = load(0)?;
     if name == "symbolic" {
-        use rustygrad::{
-            Binary, Bindings, DynamicJit, InputSpec, Scalar, SymbolicTensor, Variable,
-        };
+        use rustygrad::{Bindings, Device, InputSpec, SymbolicJit, Variable};
         let width = Variable::new("width", 1, 4096);
-        let jit = DynamicJit::capture(
-            [InputSpec::new([64.into(), 4096.into()], DType::F32, GPU)],
-            |[x]| {
-                let slice = x.shrink(&[(0.into(), 64.into()), (0.into(), width.dim())]);
-                let one = SymbolicTensor::constant(Scalar::Int(1), DType::F32);
-                [slice.binary(&one, Binary::Add).sum(&[1], false)]
-            },
-        )?;
+        let spec = InputSpec::new([64.into(), 4096.into()], DType::F32, DEVICE);
         let bindings = [17, 257, 1024, 4096]
             .into_iter()
             .map(|n| Bindings::new([width.bind(n)?]))
             .collect::<Result<Vec<_>>>()?;
-        return replay(
-            |i| jit.run_with([&a], &bindings[i % bindings.len()]),
-            samples,
-            repeats,
-            bindings.len(),
-            &dest,
-        );
+        if DEVICE == Device::Cpu {
+            let mut jit = SymbolicJit::new([spec], |[x], b| {
+                Ok([(x.narrow(1, 0, b.get(&width)?) + 1.).sum_axis(1, false)])
+            });
+            return replay(
+                |i| jit.run_with([&a], &bindings[i % bindings.len()]),
+                samples,
+                repeats,
+                bindings.len(),
+                &dest,
+            );
+        }
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        {
+            use rustygrad::{Binary, DynamicJit, Scalar, SymbolicTensor};
+            let jit = DynamicJit::capture([spec], |[x]| {
+                let slice = x.shrink(&[(0.into(), 64.into()), (0.into(), width.dim())]);
+                let one = SymbolicTensor::constant(Scalar::Int(1), DType::F32);
+                [slice.binary(&one, Binary::Add).sum(&[1], false)]
+            })?;
+            return replay(
+                |i| jit.run_with([&a], &bindings[i % bindings.len()]),
+                samples,
+                repeats,
+                bindings.len(),
+                &dest,
+            );
+        }
     }
     if !dir.join("1.npy").exists() {
         return measure(

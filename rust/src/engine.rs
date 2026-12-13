@@ -311,6 +311,8 @@ enum Executable {
 /// Kernel selection and fusion happen before compilation or device access.
 pub(crate) enum Plan {
     Mma(crate::mma::Mma),
+    #[cfg(feature = "clang")]
+    CpuConv(crate::conv::plan::ConvPlan),
     #[cfg(any(feature = "cuda", feature = "rocm"))]
     Fusion(crate::gpu::Fusion),
     Custom(Tensor),
@@ -372,7 +374,20 @@ impl Plan {
         if optimize_gpu && let Some(fusion) = crate::gpu::Fusion::recognize(t) {
             return Self::Fusion(fusion);
         }
+        #[cfg(feature = "clang")]
+        let optimize_cpu = t.device() == Device::Cpu
+            && matches!(t.0.op, Op::Reduce(Reduce::Sum, 1 | 3))
+            && crate::clang::use_avx512();
+        #[cfg(feature = "clang")]
+        if optimize_cpu
+            && let Some(plan) = crate::conv::plan::ConvPlan::recognize(t)
+            && plan.horizontal_stride == 1
+        {
+            return Self::CpuConv(plan);
+        }
         let supports_mma = match t.device() {
+            #[cfg(feature = "clang")]
+            Device::Cpu => optimize_cpu,
             #[cfg(feature = "rocm")]
             Device::Rocm | Device::RocmOn(_) => optimize_gpu,
             #[cfg(feature = "cuda")]
@@ -402,6 +417,8 @@ impl Plan {
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             Self::Fusion(f) => &f.inputs,
             Self::Mma(mma) => &mma.inputs,
+            #[cfg(feature = "clang")]
+            Self::CpuConv(plan) => &plan.inputs,
             Self::Custom(t) | Self::Disk(t) => &t.0.src,
             Self::Scalar(_, _, inputs) => inputs,
         }
@@ -420,6 +437,8 @@ impl Plan {
             ),
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             Self::Fusion(f) => (f.label, f.inputs[0].device()),
+            #[cfg(feature = "clang")]
+            Self::CpuConv(_) => ("cpu_avx512_conv2d", Device::Cpu),
             Self::Scalar(k, d, _) => (
                 match k.reduce {
                     Some(Reduce::Sum) => "reduce_sum",
@@ -430,7 +449,9 @@ impl Plan {
                 *d,
             ),
             Self::Mma(mma) => (
-                if mma.inputs[0].dtype() == DType::F32 {
+                if mma.inputs[0].device() == Device::Cpu {
+                    "cpu_avx512_gemm"
+                } else if mma.inputs[0].dtype() == DType::F32 {
                     "matmul_f32"
                 } else {
                     "mma_m16n8k8"
@@ -441,6 +462,8 @@ impl Plan {
             Self::Disk(_) => ("disk_range", Device::Disk),
         };
         let executable = match self {
+            #[cfg(feature = "clang")]
+            Self::CpuConv(plan) => Executable::Clang(crate::clang::Program::conv(plan)?),
             #[cfg(any(feature = "cuda", feature = "rocm"))]
             Self::GpuMemory(t) => {
                 if matches!(t.0.op, Op::GpuStore) {
@@ -479,6 +502,10 @@ impl Plan {
                 mma.layout
                     .compile(device.cuda_target()?, mma.inputs[0].dtype())?,
             ),
+            #[cfg(feature = "clang")]
+            Self::Mma(mma) if device == Device::Cpu => {
+                Executable::Clang(crate::clang::Program::gemm(mma.layout, &mma.inputs)?)
+            }
             Self::Mma(mma) => Executable::EmulateMma(mma.layout),
             Self::Disk(t) => {
                 let (start, len) = crate::storage::contiguous_range(&t)?;
