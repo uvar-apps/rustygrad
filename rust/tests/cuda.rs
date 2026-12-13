@@ -1,4 +1,4 @@
-#![cfg(feature = "cuda")]
+#![cfg(any(feature = "cuda", feature = "rocm"))]
 use rustygrad::{Device, Result, Tensor, TinyJit};
 
 fn matrix(shape: &[usize], seed: usize) -> Tensor {
@@ -12,17 +12,17 @@ fn matrix(shape: &[usize], seed: usize) -> Tensor {
 fn tensor_core_batch_and_transpose() -> Result<()> {
     for (batches, m, n, k) in [(1, 16, 8, 8), (3, 32, 24, 40), (2, 15, 16, 8)] {
         let a = matrix(&[batches, m, k], 7);
-        let x = a.to(Device::Cuda).materialize()?;
+        let x = a.to(GPU).materialize()?;
         for batched in [false, true] {
             let b = if batched {
                 matrix(&[batches, k, n], 5)
             } else {
                 matrix(&[k, n], 5)
             };
-            let y = b.to(Device::Cuda).materialize()?;
+            let y = b.to(GPU).materialize()?;
             let expect = a.float().matmul(&b.float()).half().to_bytes()?;
             assert_eq!(x.matmul(&y).to_bytes()?, expect);
-            let bt = b.t().to(Device::Cuda).materialize()?;
+            let bt = b.t().to(GPU).materialize()?;
             let jit = TinyJit::capture([&x, &bt], |[v, w]| Ok([v.matmul(&w.t())]))?;
             assert_eq!(jit.run([&x, &bt])?[0].to_bytes()?, expect);
             let z = x.zeros_like();
@@ -37,8 +37,8 @@ fn tensor_core_gradient() -> Result<()> {
     let a = matrix(&[32, 24], 3);
     let b = matrix(&[24, 16], 7);
     let g = matrix(&[32, 16], 9);
-    let (x, y) = (a.to(Device::Cuda), b.to(Device::Cuda));
-    let [dx, dy] = (x.matmul(&y) * g.to(Device::Cuda)).sum().gradient([&x, &y]);
+    let (x, y) = (a.to(GPU), b.to(GPU));
+    let [dx, dy] = (x.matmul(&y) * g.to(GPU)).sum().gradient([&x, &y]);
     assert_eq!(dx.to_bytes()?, g.matmul(&b.t()).to_bytes()?);
     assert_eq!(dy.to_bytes()?, a.t().matmul(&g).to_bytes()?);
     Ok(())
@@ -47,8 +47,8 @@ fn tensor_core_gradient() -> Result<()> {
 #[test]
 fn tensor_core_float_accumulator() -> Result<()> {
     use rustygrad::DType::F32;
-    let x = Tensor::full([16, 8], 100.).half().to(Device::Cuda);
-    let y = Tensor::full([8, 8], 100.).half().to(Device::Cuda);
+    let x = Tensor::full([16, 8], 100.).half().to(GPU);
+    let y = Tensor::full([8, 8], 100.).half().to(GPU);
     let z = x.matmul_dtype(&y, F32);
     assert_eq!(z.dtype(), F32);
     assert_eq!(z.to_vec()?, [80000.; 128]);
@@ -65,7 +65,7 @@ fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
             if half { x } else { x.float() }
         };
         let a = input(&[2, m, k], 7);
-        let x = a.to(Device::Cuda).materialize()?;
+        let x = a.to(GPU).materialize()?;
         for batched in [true, false] {
             let b = if batched {
                 input(&[2, k, n], 5)
@@ -73,8 +73,8 @@ fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
                 input(&[k, n], 5)
             };
             let expected = a.float().matmul(&b.float()).to_bytes()?;
-            let w = b.to(Device::Cuda).materialize()?;
-            let wt = b.t().to(Device::Cuda).materialize()?;
+            let w = b.to(GPU).materialize()?;
+            let wt = b.t().to(GPU).materialize()?;
             let jit = TinyJit::capture([&x, &w, &wt], |[u, v, t]| {
                 Ok([
                     u.matmul_dtype(&v, DType::F32),
@@ -86,7 +86,13 @@ fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
                 assert_eq!(output.to_bytes()?, expected);
             }
             if !half || std::env::var("TC").as_deref() != Ok("0") {
-                let label = if half { "mma_m16n8k8" } else { "matmul_f32" };
+                let label = if !half {
+                    "matmul_f32"
+                } else if cfg!(feature = "cuda") {
+                    "mma_m16n8k8"
+                } else {
+                    "rocblas_gemm"
+                };
                 assert_eq!(
                     trace.events.iter().map(|e| e.name).collect::<Vec<_>>(),
                     [label, label]
@@ -102,9 +108,7 @@ fn long_reductions_split_with_neutral_tail() -> Result<()> {
     use rustygrad::profile;
     for n in [65536, 65539] {
         let values: Vec<f32> = (0..3 * n).map(|i| -(i as f32 % 7.) - 1.).collect();
-        let x = Tensor::from_slice(&values, [3, n])
-            .to(Device::Cuda)
-            .materialize()?;
+        let x = Tensor::from_slice(&values, [3, n]).to(GPU).materialize()?;
         let jit = TinyJit::capture([&x], |[a]| {
             Ok([
                 a.sum_axis(-1, false),
@@ -138,10 +142,10 @@ fn long_reductions_split_with_neutral_tail() -> Result<()> {
 fn scheduled_grouped_convolutions() -> Result<()> {
     use rustygrad::{Conv2dOptions, profile};
     let a = matrix(&[2, 4, 11, 12], 5).float();
-    let x = a.to(Device::Cuda).materialize()?;
+    let x = a.to(GPU).materialize()?;
     for co in [3, 4, 8] {
         let w = matrix(&[2 * co, 2, 2, 3], 7).float();
-        let weight = w.to(Device::Cuda).materialize()?;
+        let weight = w.to(GPU).materialize()?;
         let options = Conv2dOptions {
             stride: [2, 1],
             padding: [1, 2],
@@ -165,9 +169,9 @@ fn matrix_gradients_match_reordered_contractions() -> Result<()> {
     let b = matrix(&[k, n], 7).float();
     let g = matrix(&[m, n], 5).float();
     let (x, w, dy) = (
-        a.to(Device::Cuda).materialize()?,
-        b.to(Device::Cuda).materialize()?,
-        g.to(Device::Cuda).materialize()?,
+        a.to(GPU).materialize()?,
+        b.to(GPU).materialize()?,
+        g.to(GPU).materialize()?,
     );
     let jit = TinyJit::capture([&x, &w, &dy], |[x, w, g]| {
         Ok((x.matmul(&w) * g).sum().gradient([&x, &w]))
@@ -192,8 +196,8 @@ fn softmax_fusion_checks_axes_and_denominator() -> Result<()> {
     for width in [128, 259, 4096] {
         let a = matrix(&[2, 3, width], 11).float() * 10.;
         let b = matrix(&[2, 3, width], 7).float() * 10.;
-        let x = a.to(Device::Cuda).materialize()?;
-        let y = b.to(Device::Cuda).materialize()?;
+        let x = a.to(GPU).materialize()?;
+        let y = b.to(GPU).materialize()?;
         let jit = TinyJit::capture([&x], |[x]| Ok([x.softmax(-1)]))?;
         let ([s], p) = profile::capture(|| jit.run([&x]))?;
         assert_eq!(p.events.len(), 1);
@@ -208,3 +212,8 @@ fn softmax_fusion_checks_axes_and_denominator() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "cuda")]
+const GPU: Device = Device::Cuda;
+#[cfg(all(feature = "rocm", not(feature = "cuda")))]
+const GPU: Device = Device::Rocm;

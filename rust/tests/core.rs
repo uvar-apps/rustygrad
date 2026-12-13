@@ -60,6 +60,8 @@ fn devices() -> impl Iterator<Item = Device> {
         Device::Python(rustygrad::PythonTarget::Generic),
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "rocm")]
+        Device::Rocm,
         #[cfg(feature = "cuda")]
         "CUDA:PTX"
             .parse::<rustygrad::cuda::Target>()
@@ -605,4 +607,15 @@ fn compiled_view_composition_and_integer_identities() -> Result<()> {
         assert_eq!(out[0].to_vec()?, [0., 5., 6.]);
     }
     Ok(())
+}
+
+#[cfg(feature = "rocm")]
+#[test]
+fn readme_rocm() -> Result<()> {
+    check_graph(Device::Rocm)
+}
+#[cfg(feature = "rocm")]
+#[test]
+fn convolution_rocm() -> Result<()> {
+    check_conv(Device::Rocm)
 }

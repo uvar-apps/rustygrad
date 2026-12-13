@@ -16,6 +16,8 @@ fn model_state() -> Result<()> {
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "rocm")]
+        Device::Rocm,
         #[cfg(feature = "opencl")]
         Device::Cl,
     ];
@@ -210,6 +212,8 @@ fn storage_devices_and_disk_range_replay() -> Result<()> {
     assert_eq!(jit.run([&x.to(Device::Disk)])?[0].item_as::<i64>()?, 14);
     #[cfg(feature = "cuda")]
     assert_eq!(slice.to(Device::Cuda).sum().item_as::<i64>()?, 14);
+    #[cfg(feature = "rocm")]
+    assert_eq!(slice.to(Device::Rocm).sum().item_as::<i64>()?, 14);
     assert!(file.narrow(1, 1, 1).to_bytes().is_err());
     let path = dir.path().join("tensor.npy");
     x.write_npy::<i64>(&path)?;

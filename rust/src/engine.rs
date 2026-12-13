@@ -14,6 +14,8 @@ pub(crate) enum Buffer {
     WebGpu(crate::webgpu::Allocation),
     #[cfg(feature = "opencl")]
     Cl(crate::opencl::Allocation),
+    #[cfg(feature = "rocm")]
+    Rocm(crate::rocm::RocmBuffer),
     #[cfg(feature = "cuda")]
     Cuda(crate::cuda::CudaBuffer),
 }
@@ -28,6 +30,8 @@ impl Buffer {
             Self::WebGpu(data) => data.read(),
             #[cfg(feature = "opencl")]
             Self::Cl(data) => data.read(),
+            #[cfg(feature = "rocm")]
+            Self::Rocm(data) => data.read(),
             #[cfg(feature = "cuda")]
             Self::Cuda(data) => data.read(),
         }
@@ -50,6 +54,12 @@ impl Buffer {
             Device::Cl => Ok(Self::Cl(match self {
                 Self::Cpu(data) => crate::opencl::Allocation::upload(data)?,
                 _ => crate::opencl::Allocation::upload(&self.read()?)?,
+            })),
+            #[cfg(feature = "rocm")]
+            Device::Rocm | Device::RocmOn(_) => Ok(Self::Rocm(match self {
+                Self::Rocm(data) => data.copy_to(device.rocm_target()?)?,
+                Self::Cpu(data) => crate::rocm::RocmBuffer::upload(device.rocm_target()?, data)?,
+                _ => crate::rocm::RocmBuffer::upload(device.rocm_target()?, &self.read()?)?,
             })),
             #[cfg(feature = "cuda")]
             Device::Cuda | Device::CudaOn(_) => Ok(Self::Cuda(match self {
@@ -238,7 +248,7 @@ pub(crate) enum Instr {
 
 pub(crate) struct Kernel<D = usize> {
     pub dynamic: bool,
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     pub epilogue: Option<Box<crate::cstyle::Epilogue<D>>>,
     pub views: Vec<View<D>>,
     pub code: Vec<(DType, Instr)>,
@@ -282,16 +292,18 @@ enum Executable {
     #[cfg(feature = "clang")]
     Clang(crate::clang::Program),
     DiskRange(usize, usize),
-    #[cfg(feature = "cuda")]
-    CudaRange(usize, usize),
-    #[cfg(feature = "cuda")]
-    CudaStore,
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    GpuRange(usize, usize),
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    GpuStore,
     Null,
     Custom(Rc<dyn crate::CustomKernel>, usize),
     #[cfg(feature = "webgpu")]
     WebGpu(crate::webgpu::Program),
     #[cfg(feature = "opencl")]
     Cl(crate::opencl::Program),
+    #[cfg(feature = "rocm")]
+    Rocm(crate::rocm::Program),
     #[cfg(feature = "cuda")]
     Cuda(crate::cuda::Program),
 }
@@ -299,19 +311,19 @@ enum Executable {
 /// Kernel selection and fusion happen before compilation or device access.
 pub(crate) enum Plan {
     Mma(crate::mma::Mma),
-    #[cfg(feature = "cuda")]
-    Fusion(crate::cuda::Fusion),
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    Fusion(crate::gpu::Fusion),
     Custom(Tensor),
     Disk(Tensor),
-    #[cfg(feature = "cuda")]
-    CudaMemory(Tensor),
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    GpuMemory(Tensor),
     Scalar(Kernel, Device, Vec<Tensor>),
 }
 
 // A single block cannot saturate the GPU for a long reduction. Partition
 // its input into contiguous ranges, then reduce the small partial tensor.
 // The ordinary scheduler handles both kernels, including buffer lifetimes.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 fn split_reduction(t: &Tensor) -> Option<Tensor> {
     let Op::Reduce(op @ (Reduce::Sum | Reduce::Max), n) = t.0.op else {
         return None;
@@ -322,7 +334,7 @@ fn split_reduction(t: &Tensor) -> Option<Tensor> {
     }
     let x = &t.0.src[0];
     let count = numel(&x.shape()[..n]);
-    use crate::cuda::option;
+    use crate::gpu::option;
     if option("SPLIT_REDUCEOP", 1) == 0 || count < option("REDUCEOP_SPLIT_THRESHOLD", 32768) {
         return None;
     }
@@ -347,35 +359,37 @@ impl Plan {
         if t.device() == Device::Disk {
             return Self::Disk(t.clone());
         }
-        #[cfg(feature = "cuda")]
-        if t.device().is_cuda() && (matches!(t.0.op, Op::CudaStore) || t.is_cuda_view()) {
-            return Self::CudaMemory(t.clone());
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if t.device().is_native_gpu() && (matches!(t.0.op, Op::GpuStore) || t.is_gpu_view()) {
+            return Self::GpuMemory(t.clone());
         }
         if matches!(t.0.op, Op::Custom(_)) {
             return Self::Custom(t.clone());
         }
-        #[cfg(feature = "cuda")]
-        let optimize_cuda = t.device().is_cuda() && crate::cuda::option("NOOPT", 0) == 0;
-        #[cfg(feature = "cuda")]
-        if optimize_cuda && let Some(fusion) = crate::cuda::Fusion::recognize(t) {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        let optimize_gpu = t.device().is_native_gpu() && crate::gpu::option("NOOPT", 0) == 0;
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if optimize_gpu && let Some(fusion) = crate::gpu::Fusion::recognize(t) {
             return Self::Fusion(fusion);
         }
         let supports_mma = match t.device() {
+            #[cfg(feature = "rocm")]
+            Device::Rocm | Device::RocmOn(_) => optimize_gpu,
             #[cfg(feature = "cuda")]
-            Device::Cuda | Device::CudaOn(_) => optimize_cuda,
+            Device::Cuda | Device::CudaOn(_) => optimize_gpu,
             Device::Python(crate::PythonTarget::Sm75) => true,
             _ => false,
         };
         if supports_mma && let Some(mma) = crate::mma::Mma::recognize(t) {
             return Self::Mma(mma);
         }
-        #[cfg(feature = "cuda")]
-        let split = if optimize_cuda {
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        let split = if optimize_gpu {
             split_reduction(t)
         } else {
             None
         };
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         let t = split.as_ref().unwrap_or(t);
         let (kernel, inputs) = Kernel::lower(t, symbolic);
         Self::Scalar(kernel, t.device(), inputs)
@@ -383,9 +397,9 @@ impl Plan {
 
     pub fn inputs(&self) -> &[Tensor] {
         match self {
-            #[cfg(feature = "cuda")]
-            Self::CudaMemory(t) => &t.0.src,
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Self::GpuMemory(t) => &t.0.src,
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             Self::Fusion(f) => &f.inputs,
             Self::Mma(mma) => &mma.inputs,
             Self::Custom(t) | Self::Disk(t) => &t.0.src,
@@ -395,16 +409,16 @@ impl Plan {
 
     pub fn compile(self) -> Result<Program> {
         let (label, device) = match &self {
-            #[cfg(feature = "cuda")]
-            Self::CudaMemory(t) => (
-                if matches!(t.0.op, Op::CudaStore) {
-                    "cuda_store"
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Self::GpuMemory(t) => (
+                if matches!(t.0.op, Op::GpuStore) {
+                    t.device().gpu_label("cuda_store", "rocm_store")
                 } else {
-                    "cuda_view"
+                    t.device().gpu_label("cuda_view", "rocm_view")
                 },
                 t.device(),
             ),
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             Self::Fusion(f) => (f.label, f.inputs[0].device()),
             Self::Scalar(k, d, _) => (
                 match k.reduce {
@@ -419,7 +433,16 @@ impl Plan {
                 if mma.inputs[0].dtype() == DType::F32 {
                     "matmul_f32"
                 } else {
-                    "mma_m16n8k8"
+                    {
+                        #[cfg(feature = "rocm")]
+                        if mma.inputs[0].device().is_rocm() {
+                            "rocblas_gemm"
+                        } else {
+                            "mma_m16n8k8"
+                        }
+                        #[cfg(not(feature = "rocm"))]
+                        "mma_m16n8k8"
+                    }
                 },
                 mma.inputs[0].device(),
             ),
@@ -427,17 +450,39 @@ impl Plan {
             Self::Disk(_) => ("disk_range", Device::Disk),
         };
         let executable = match self {
-            #[cfg(feature = "cuda")]
-            Self::CudaMemory(t) => {
-                if matches!(t.0.op, Op::CudaStore) {
-                    Executable::CudaStore
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Self::GpuMemory(t) => {
+                if matches!(t.0.op, Op::GpuStore) {
+                    Executable::GpuStore
                 } else {
                     let (start, len) = crate::storage::contiguous_range(&t)?;
-                    Executable::CudaRange(start, len)
+                    Executable::GpuRange(start, len)
                 }
             }
-            #[cfg(feature = "cuda")]
-            Self::Fusion(f) => Executable::Cuda(f.compile()?),
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Self::Fusion(f) => match device {
+                #[cfg(feature = "cuda")]
+                Device::Cuda | Device::CudaOn(_) => Executable::Cuda(crate::cuda::Program::custom(
+                    device.cuda_target()?,
+                    f.src,
+                    f.threads,
+                    f.bytes,
+                )?),
+                #[cfg(feature = "rocm")]
+                Device::Rocm | Device::RocmOn(_) => Executable::Rocm(crate::rocm::Program::custom(
+                    device.rocm_target()?,
+                    f.src,
+                    f.threads,
+                    f.bytes,
+                )?),
+                _ => unreachable!(),
+            },
+            #[cfg(feature = "rocm")]
+            Self::Mma(mma) if device.is_rocm() => Executable::Rocm(crate::rocm::Program::gemm(
+                device.rocm_target()?,
+                mma.layout,
+                mma.inputs[0].dtype(),
+            )?),
             #[cfg(feature = "cuda")]
             Self::Mma(mma) if device.is_cuda() => Executable::Cuda(
                 mma.layout
@@ -477,6 +522,16 @@ impl Plan {
                             t.nbytes(),
                         )?)
                     }
+                    #[cfg(feature = "rocm")]
+                    Device::Rocm | Device::RocmOn(_) => {
+                        let (src, threads) = kernel.hip(&t.0.src, &t)?;
+                        Executable::Rocm(crate::rocm::Program::custom(
+                            device.rocm_target()?,
+                            src,
+                            threads,
+                            t.nbytes(),
+                        )?)
+                    }
                     #[cfg(feature = "cuda")]
                     Device::Cuda | Device::CudaOn(_) => {
                         let (src, threads) = kernel.cuda(&t.0.src, &t)?;
@@ -489,28 +544,34 @@ impl Plan {
                     }
                 }
             }
-            Self::Scalar(kernel, device, _inputs) => match device {
-                Device::Null => Executable::Null,
-                Device::Disk => unreachable!(),
-                #[cfg(feature = "clang")]
-                Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
-                    Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
+            Self::Scalar(kernel, device, _inputs) => {
+                match device {
+                    Device::Null => Executable::Null,
+                    Device::Disk => unreachable!(),
+                    #[cfg(feature = "clang")]
+                    Device::Cpu if std::env::var("RUSTYGRAD_CPU").as_deref() == Ok("clang") => {
+                        Executable::Clang(crate::clang::Program::new(&kernel, &_inputs)?)
+                    }
+                    Device::Cpu | Device::Npy => Executable::Cpu(kernel),
+                    Device::Python(_) => Executable::Python(kernel),
+                    #[cfg(feature = "webgpu")]
+                    Device::WebGpu => {
+                        Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
+                    }
+                    #[cfg(feature = "opencl")]
+                    Device::Cl => Executable::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
+                    #[cfg(feature = "rocm")]
+                    Device::Rocm | Device::RocmOn(_) => Executable::Rocm(
+                        crate::rocm::Program::new(device.rocm_target()?, &kernel, &_inputs)?,
+                    ),
+                    #[cfg(feature = "cuda")]
+                    Device::Cuda | Device::CudaOn(_) => Executable::Cuda(if kernel.dynamic {
+                        crate::cuda::Program::dynamic(device.cuda_target()?, &kernel, &_inputs)?
+                    } else {
+                        crate::cuda::Program::new(device.cuda_target()?, &kernel, &_inputs)?
+                    }),
                 }
-                Device::Cpu | Device::Npy => Executable::Cpu(kernel),
-                Device::Python(_) => Executable::Python(kernel),
-                #[cfg(feature = "webgpu")]
-                Device::WebGpu => {
-                    Executable::WebGpu(crate::webgpu::Program::new(&kernel, &_inputs)?)
-                }
-                #[cfg(feature = "opencl")]
-                Device::Cl => Executable::Cl(crate::opencl::Program::new(&kernel, &_inputs)?),
-                #[cfg(feature = "cuda")]
-                Device::Cuda | Device::CudaOn(_) => Executable::Cuda(if kernel.dynamic {
-                    crate::cuda::Program::dynamic(device.cuda_target()?, &kernel, &_inputs)?
-                } else {
-                    crate::cuda::Program::new(device.cuda_target()?, &kernel, &_inputs)?
-                }),
-            },
+            }
         };
         Ok(Program {
             executable,
@@ -521,6 +582,14 @@ impl Plan {
 }
 
 impl Program {
+    #[cfg(feature = "rocm")]
+    pub fn from_rocm(program: crate::rocm::Program, device: Device) -> Self {
+        Self {
+            executable: Executable::Rocm(program),
+            device,
+            label: "symbolic_rocm",
+        }
+    }
     #[cfg(feature = "cuda")]
     pub fn from_cuda(program: crate::cuda::Program, device: Device) -> Self {
         Self {
@@ -536,9 +605,12 @@ impl Program {
         Ok((plan.compile()?, inputs))
     }
 
-    #[cfg(feature = "cuda")]
-    pub fn cuda_functions(&self) -> Vec<usize> {
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub fn gpu_functions(&self) -> Vec<usize> {
         match &self.executable {
+            #[cfg(feature = "rocm")]
+            Executable::Rocm(p) => p.functions(),
+            #[cfg(feature = "cuda")]
             Executable::Cuda(p) => p.functions(),
             _ => vec![],
         }
@@ -558,8 +630,10 @@ impl Program {
             Executable::WebGpu(p) => p.bytes,
             #[cfg(feature = "opencl")]
             Executable::Cl(p) => p.bytes,
-            #[cfg(feature = "cuda")]
-            Executable::CudaRange(..) | Executable::CudaStore => return None,
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Executable::GpuRange(..) | Executable::GpuStore => return None,
+            #[cfg(feature = "rocm")]
+            Executable::Rocm(p) => p.size,
             #[cfg(feature = "cuda")]
             Executable::Cuda(p) => p.size,
         };
@@ -595,21 +669,23 @@ impl Executable {
         }
         Ok(Rc::new(match self {
             Self::Null => Buffer::Null,
-            #[cfg(feature = "cuda")]
-            Self::CudaRange(start, len) => {
-                let Buffer::Cuda(data) = inputs[0].as_ref() else {
-                    return Err("expected CUDA storage".into());
-                };
-                Buffer::Cuda(data.view(*start, *len)?)
-            }
-            #[cfg(feature = "cuda")]
-            Self::CudaStore => {
-                let (Buffer::Cuda(dst), Buffer::Cuda(src)) =
-                    (inputs[0].as_ref(), inputs[1].as_ref())
-                else {
-                    return Err("expected CUDA storage".into());
-                };
-                dst.copy_from(src)?;
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Self::GpuRange(start, len) => match inputs[0].as_ref() {
+                #[cfg(feature = "cuda")]
+                Buffer::Cuda(b) => Buffer::Cuda(b.view(*start, *len)?),
+                #[cfg(feature = "rocm")]
+                Buffer::Rocm(b) => Buffer::Rocm(b.view(*start, *len)?),
+                _ => return Err("expected GPU storage".into()),
+            },
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Self::GpuStore => {
+                match (inputs[0].as_ref(), inputs[1].as_ref()) {
+                    #[cfg(feature = "cuda")]
+                    (Buffer::Cuda(dst), Buffer::Cuda(src)) => dst.copy_from(src)?,
+                    #[cfg(feature = "rocm")]
+                    (Buffer::Rocm(dst), Buffer::Rocm(src)) => dst.copy_from(src)?,
+                    _ => return Err("expected matching GPU storage".into()),
+                }
                 return Ok(inputs[0].clone());
             }
             Self::DiskRange(start, len) => {
@@ -657,6 +733,8 @@ impl Executable {
             Self::WebGpu(program) => Buffer::WebGpu(program.run(inputs, reuse)?),
             #[cfg(feature = "opencl")]
             Self::Cl(program) => Buffer::Cl(program.run(inputs, reuse)?),
+            #[cfg(feature = "rocm")]
+            Self::Rocm(program) => Buffer::Rocm(program.run(inputs, reuse)?),
             #[cfg(feature = "cuda")]
             Self::Cuda(program) => Buffer::Cuda(program.run(inputs, reuse)?),
         }))
@@ -675,7 +753,7 @@ impl Kernel {
         };
         let mut kernel = Self {
             dynamic,
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             epilogue: None,
             views: vec![],
             code: vec![],
@@ -700,8 +778,8 @@ impl Kernel {
         let src = &t.0.src;
         let instr = match &t.0.op {
             // Reductions and copies are boundaries between kernels.
-            #[cfg(feature = "cuda")]
-            Op::CudaStore => ctx.load(t, index),
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Op::GpuStore => ctx.load(t, index),
             Op::Buffer
             | Op::Invalid
             | Op::FromShards(_)

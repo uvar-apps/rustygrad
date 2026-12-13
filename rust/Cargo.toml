@@ -9,6 +9,7 @@ publish = false
 [features]
 serve = ["dep:axum", "dep:chrono", "dep:minijinja", "dep:minijinja-contrib", "dep:tokio", "dep:tokio-stream"]
 cuda = ["dep:cudarc"]
+rocm = ["dep:libloading"]
 opencl = ["dep:opencl3"]
 hevc = ["dep:ffmpeg-next"]
 clang = ["dep:libloading"]
@@ -58,3 +59,7 @@ required-features = ["cuda"]
 name = "cuda_backend"
 crate-type = ["cdylib"]
 required-features = ["cuda"]
+
+[[example]]
+name = "bench_rocm"
+required-features = ["rocm"]

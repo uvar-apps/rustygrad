@@ -1,11 +1,11 @@
-//! A shape-polymorphic CUDA graph. Movement and reduction operators carry
+//! A shape-polymorphic GPU graph. Movement and reduction operators carry
 //! dimension expressions through lowering, including non-contiguous strides.
 //! The capture closure and the compiler run once, before the first binding.
 use super::{Bindings, Dim, InputSpec, bind_inputs, checked_shape};
 use crate::{
     Binary, DType, Device, Result, Scalar, Tensor, Unary,
-    cuda::SymbolicProgram,
     engine::{Axis, Instr, Kernel, View},
+    gpu::SymbolicProgram,
     tensor::Reduce,
 };
 use std::{collections::HashMap, rc::Rc};
@@ -64,7 +64,7 @@ struct Node {
     // Validate shape-dependent preconditions before launching any kernel.
     guards: Vec<(Dim, Dim)>,
 }
-/// An immutable tensor expression in a single-capture CUDA graph.
+/// An immutable tensor expression in a single-capture GPU graph.
 #[derive(Clone)]
 pub struct SymbolicTensor(Rc<Node>);
 impl SymbolicTensor {
@@ -668,9 +668,9 @@ impl Schedule {
             return self.slot(&x.0.src[0]);
         }
         let mut lower = Lower::new(x);
-        // Reuse the same register epilogue as fixed-size CUDA reductions.
+        // Reuse the same register epilogue as fixed-size GPU reductions.
         if lower.k.reduce.is_none()
-            && crate::cuda::option("NOOPT", 0) == 0
+            && crate::gpu::option("NOOPT", 0) == 0
             && let Some(acc) = lower.inputs.iter().enumerate().position(|(i, t)| {
                 matches!(t.0.op, Op::Reduce(..))
                     && self.uses[&t.id()] == 1
@@ -702,7 +702,7 @@ impl Schedule {
             .iter()
             .map(SymbolicTensor::dtype)
             .collect::<Vec<_>>();
-        let program = SymbolicProgram::compile(self.device.cuda_target()?, &lower.k, &types)?;
+        let program = SymbolicProgram::compile(self.device, &lower.k, &types)?;
         let id = self.first + self.steps.len();
         self.steps.push(Step { program, args });
         self.slots.insert(x.id(), id);
@@ -711,7 +711,7 @@ impl Schedule {
 }
 
 /// Compile once and rebind only launch arguments, grids and buffer sizes.
-/// All inputs belong to the same local CUDA device.
+/// All inputs belong to the same local GPU device.
 pub struct DynamicJit<const N: usize, const M: usize> {
     specs: [InputSpec; N],
     steps: Vec<Step>,
@@ -723,9 +723,12 @@ impl<const N: usize, const M: usize> DynamicJit<N, M> {
         specs: [InputSpec; N],
         f: impl FnOnce([SymbolicTensor; N]) -> [SymbolicTensor; M],
     ) -> Result<Self> {
-        let device = specs.first().map_or(Device::Cuda, |s| s.device);
-        if !device.is_cuda() || specs.iter().any(|s| s.device != device) {
-            return Err("expected a single CUDA device".into());
+        let device = specs
+            .first()
+            .ok_or("symbolic capture requires a device input")?
+            .device;
+        if !device.is_native_gpu() || specs.iter().any(|s| s.device != device) {
+            return Err("expected a single GPU device".into());
         }
         let mut schedule = Schedule {
             device,
@@ -809,7 +812,6 @@ impl<const N: usize, const M: usize> DynamicJit<N, M> {
             .iter()
             .map(|s| s.resolve(&b))
             .collect::<Result<Vec<_>>>()?;
-        let device = specs.first().map_or(Device::Cuda, |s| s.device);
         let outputs = self
             .outputs
             .iter()
@@ -819,6 +821,6 @@ impl<const N: usize, const M: usize> DynamicJit<N, M> {
             .steps
             .iter()
             .map(|s| Ok((s.program.bind(&b)?, s.args.clone())));
-        crate::Compiled::bind_cuda(specs, outputs, device, programs)
+        crate::Compiled::bind_gpu(specs, outputs, programs)
     }
 }

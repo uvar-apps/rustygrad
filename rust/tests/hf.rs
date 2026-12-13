@@ -46,6 +46,8 @@ fn indexed_experts() -> Result<()> {
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "rocm")]
+        Device::Rocm,
         #[cfg(feature = "opencl")]
         Device::Cl,
     ] {
@@ -148,6 +150,8 @@ for dt in (dtypes.fp8e4m3,dtypes.fp8e4m3fnuz):
             Device::Python(rustygrad::PythonTarget::Generic),
             #[cfg(feature = "cuda")]
             Device::Cuda,
+            #[cfg(feature = "rocm")]
+            Device::Rocm,
             #[cfg(feature = "opencl")]
             Device::Cl,
             #[cfg(feature = "webgpu")]

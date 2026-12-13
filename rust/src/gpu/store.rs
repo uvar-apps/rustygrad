@@ -3,14 +3,14 @@
 use crate::{DType, Result, Tensor, tensor::Op};
 
 impl Tensor {
-    pub(crate) fn is_cuda_view(&self) -> bool {
+    pub(crate) fn is_gpu_view(&self) -> bool {
         if !matches!(self.0.op, Op::Shrink(_)) || crate::storage::contiguous_range(self).is_err() {
             return false;
         }
         let mut t = &self.0.src[0];
         while !t.is_realized() {
             match t.0.op {
-                Op::Buffer | Op::Param(_) | Op::CudaStore | Op::Copy => break,
+                Op::Buffer | Op::Param(_) | Op::GpuStore | Op::Copy => break,
                 Op::Reshape | Op::Bounded(_) | Op::Bitcast | Op::Detach => {}
                 Op::Shrink(_) if crate::storage::contiguous_range(t).is_ok() => {}
                 _ => return false,
@@ -20,7 +20,7 @@ impl Tensor {
         true
     }
 
-    pub(crate) fn cuda_assignment(&self, rhs: &Tensor) -> Result<Option<Tensor>> {
+    pub(crate) fn gpu_assignment(&self, rhs: &Tensor) -> Result<Option<Tensor>> {
         if self.0.shards.is_some() {
             return Ok(None);
         }
@@ -46,7 +46,7 @@ impl Tensor {
         if !(base.is_realized()
             || matches!(
                 base.0.op,
-                Op::Param(_) | Op::Copy | Op::CudaStore | Op::Buffer
+                Op::Param(_) | Op::Copy | Op::GpuStore | Op::Buffer
             ))
         {
             return Ok(None);
@@ -119,13 +119,13 @@ impl Tensor {
             };
         }
         let mut result = Self::new(
-            Op::CudaStore,
+            Op::GpuStore,
             vec![base.clone(), value],
             base.shape().to_vec(),
             base.device(),
             base.dtype(),
         );
-        crate::jit::record_cuda_store(&result);
+        crate::jit::record_gpu_store(&result);
         for view in path.into_iter().rev() {
             result = Self::new(
                 view.0.op.clone(),

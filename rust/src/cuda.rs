@@ -1,21 +1,18 @@
 //! CUDA C rendering, NVRTC compilation and launch on indexed devices.
 mod buffer;
 mod cache;
-mod store;
 pub use buffer::CudaBuffer;
 mod queue;
 mod runtime;
 pub use queue::{Queue, Signal, Timestamp};
 pub use runtime::{DeviceInfo, Renderer, Target, device_count};
-mod fusion;
-pub(crate) use fusion::Fusion;
 mod compiler;
 mod ptx;
 mod search;
+use crate::gpu::option;
 pub use compiler::{Arg, Kernel, assemble_ptx, disassemble};
 use compiler::{Source, compile};
 pub use cudarc::driver::LaunchConfig;
-pub(crate) use search::option;
 use search::{Candidate, Launch};
 use std::rc::Rc;
 

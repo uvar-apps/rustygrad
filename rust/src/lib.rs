@@ -1,4 +1,4 @@
-//! Lazy typed tensor graphs, differentiation and execution on CPU or CUDA.
+//! Lazy typed tensor graphs, differentiation and execution on CPU, CUDA or ROCm.
 //!
 //! ```
 //! use rustygrad::Tensor;
@@ -13,14 +13,23 @@ mod autograd;
 #[cfg(feature = "clang")]
 mod clang;
 mod conv;
-#[cfg(any(feature = "cuda", feature = "opencl", feature = "clang"))]
+#[cfg(any(
+    feature = "cuda",
+    feature = "rocm",
+    feature = "opencl",
+    feature = "clang"
+))]
 mod cstyle;
 #[cfg(feature = "cuda")]
 pub mod cuda;
 mod custom;
 mod dtype;
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+mod gpu;
 #[cfg(feature = "opencl")]
 mod opencl;
+#[cfg(feature = "rocm")]
+pub mod rocm;
 pub use custom::{CustomKernel, Keccak};
 mod engine;
 mod formula;
@@ -39,7 +48,7 @@ mod rng;
 mod storage;
 mod symbolic;
 pub use symbolic::{Bindings, Bound, Dim, InputSpec, SymbolicJit, Variable};
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub use symbolic::{DynamicJit, SymbolicTensor};
 mod tensor;
 mod training;
@@ -80,6 +89,10 @@ pub enum Device {
     Cuda,
     #[cfg(feature = "cuda")]
     CudaOn(cuda::Target),
+    #[cfg(feature = "rocm")]
+    Rocm,
+    #[cfg(feature = "rocm")]
+    RocmOn(rocm::Target),
     #[cfg(feature = "webgpu")]
     WebGpu,
 }
@@ -100,8 +113,10 @@ impl Device {
             Ok(name) if name == "PYTHON::sm_75" => Ok(Self::Python(PythonTarget::Sm75)),
             #[cfg(feature = "cuda")]
             Ok(name) if name == "CUDA" || name.starts_with("CUDA:") => Ok(name.parse::<cuda::Target>()?.device()),
+            #[cfg(feature = "rocm")]
+            Ok(name) if matches!(name.split(':').next(),Some("ROCM"|"HIP")) => Ok(name.parse::<rocm::Target>()?.device()),
             _ => Err(
-                "use DEV=CPU, PYTHON, PYTHON::sm_75, NPY, NULL, or enable the opencl, cuda or webgpu feature for CL, CUDA or WEBGPU"
+                "use DEV=CPU, PYTHON, PYTHON::sm_75, NPY, NULL, or enable the opencl, cuda, rocm or webgpu feature for CL, CUDA, ROCM/HIP or WEBGPU"
                     .into(),
             ),
         }
@@ -116,6 +131,8 @@ impl Device {
         match self {
             #[cfg(feature = "cuda")]
             Self::Cuda | Self::CudaOn(_) => self.cuda_target()?.synchronize(),
+            #[cfg(feature = "rocm")]
+            Self::Rocm | Self::RocmOn(_) => self.rocm_target()?.synchronize(),
             #[cfg(feature = "opencl")]
             Self::Cl => crate::opencl::synchronize(),
             #[cfg(feature = "webgpu")]

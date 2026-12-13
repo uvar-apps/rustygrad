@@ -261,6 +261,8 @@ mod tests {
             Device::Cpu,
             #[cfg(feature = "cuda")]
             Device::Cuda,
+            #[cfg(feature = "rocm")]
+            Device::Rocm,
             #[cfg(feature = "opencl")]
             Device::Cl,
         ] {

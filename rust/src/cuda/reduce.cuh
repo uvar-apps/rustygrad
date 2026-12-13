@@ -3,7 +3,11 @@
 template<bool Max> __device__ float warp_reduce(float value) {
   #pragma unroll
   for (int offset=16; offset; offset/=2) {
+    #ifdef __HIP_PLATFORM_AMD__
+    float other = __shfl_down(value, offset, 32);
+    #else
     float other = __shfl_down_sync(0xffffffff, value, offset);
+    #endif
     value = Max ? fmaxf(value, other) : value + other;
   }
   return value;

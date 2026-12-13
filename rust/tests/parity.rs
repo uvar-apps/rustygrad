@@ -19,6 +19,8 @@ fn compare(device: Device) -> Result<()> {
                 Device::WebGpu => "CPU",
                 #[cfg(feature = "opencl")]
                 Device::Cl => "CL",
+                #[cfg(feature = "rocm")]
+                Device::Rocm | Device::RocmOn(_) => "KFD+AMD",
                 _ => "CUDA",
             },
         )
@@ -297,4 +299,11 @@ fn python_cuda_ptx() -> Result<()> {
 #[ignore = "requires Python tinygrad, CUDA and nvcc"]
 fn python_cuda_nvcc() -> Result<()> {
     compare("CUDA:NVCC".parse::<rustygrad::cuda::Target>()?.device())
+}
+
+#[cfg(feature = "rocm")]
+#[test]
+#[ignore = "runs Python tinygrad KFD+AMD and Rust on ROCm"]
+fn python_rocm() -> Result<()> {
+    compare(Device::Rocm)
 }

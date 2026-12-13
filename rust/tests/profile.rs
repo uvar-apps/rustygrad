@@ -8,6 +8,8 @@ fn profile_eager_and_compiled() -> Result<()> {
         Device::Python(rustygrad::PythonTarget::Generic),
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "rocm")]
+        Device::Rocm,
         #[cfg(feature = "opencl")]
         Device::Cl,
         #[cfg(feature = "webgpu")]

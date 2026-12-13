@@ -55,9 +55,9 @@ fn offsets(dev: Device) -> Result<()> {
         assert_eq!(y.to_vec()?, [a, a + 1., a + 2.]);
     }
     assert_eq!(jit.specializations(), 4);
-    #[cfg(feature = "cuda")]
-    if dev == Device::Cuda {
-        assert_eq!(jit.cuda_function_count(), 1);
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    if dev == GPU {
+        assert_eq!(jit.gpu_function_count(), 1);
     }
     Ok(())
 }
@@ -67,13 +67,13 @@ fn explicit_scalar_bindings() -> Result<()> {
     offsets(Device::Cpu)
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 #[test]
-#[ignore = "requires CUDA"]
+#[ignore = "requires a GPU"]
 fn cuda_polymorphic_launches() -> Result<()> {
-    offsets(Device::Cuda)?;
+    offsets(GPU)?;
     let n = Variable::new("width", 1, 512);
-    let spec = InputSpec::new([3.into(), n.dim()], DType::F32, Device::Cuda);
+    let spec = InputSpec::new([3.into(), n.dim()], DType::F32, GPU);
     let mut jit = SymbolicJit::new([spec.clone(), spec], |[x, y], b| {
         let z = &x + &y;
         Ok([
@@ -85,14 +85,14 @@ fn cuda_polymorphic_launches() -> Result<()> {
     for width in [2, 3, 5, 31, 32, 129, 511, 3] {
         let x = Tensor::arange(width * 3).float().reshape([3, width]);
         let y = Tensor::ones([3, width]);
-        let [p, m, s] = jit.run([&x.to(Device::Cuda), &y.to(Device::Cuda)])?;
+        let [p, m, s] = jit.run([&x.to(GPU), &y.to(GPU)])?;
         let z = x + y;
         assert_eq!(p.to_vec()?, z.pad(&[(0, 0), (1, 512 - width)]).to_vec()?);
         assert_eq!(m.to_vec()?, z.mean_axes(&[1], false).to_vec()?);
         assert_eq!(s.to_vec()?, z.sum_axis(1, false).to_vec()?);
         let fused = std::env::var("NOOPT").as_deref() != Ok("1");
         assert_eq!(
-            jit.cuda_function_count(),
+            jit.gpu_function_count(),
             if fused { 3 } else { 4 },
             "width {width}"
         );
@@ -101,17 +101,17 @@ fn cuda_polymorphic_launches() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 #[test]
-#[ignore = "requires CUDA"]
+#[ignore = "requires a GPU"]
 fn cuda_reduction_epilogues() -> Result<()> {
     for width in [0, 7, 257] {
         let x = Tensor::arange(6 * width)
             .float()
             .reshape([2, 3, width])
-            .to(Device::Cuda)
+            .to(GPU)
             .materialize()?;
-        let bias = Tensor::from([1., 2., 3.]).to(Device::Cuda).materialize()?;
+        let bias = Tensor::from([1., 2., 3.]).to(GPU).materialize()?;
         let s = x.sum_axis(-1, false);
         let y = (&bias + &s).sqrt();
         let (plan, inputs) = Tensor::linear_with_externs(&[&y])?;
@@ -125,11 +125,10 @@ fn cuda_reduction_epilogues() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod capture {
     use super::*;
     use rustygrad::{Binary, DynamicJit, Scalar, SymbolicTensor as S};
-    const GPU: Device = Device::Cuda;
     fn spec(shape: impl Into<Vec<Dim>>) -> InputSpec {
         InputSpec::new(shape, DType::F32, GPU)
     }
@@ -144,7 +143,7 @@ mod capture {
         Ok(())
     }
     #[test]
-    #[ignore = "requires CUDA"]
+    #[ignore = "requires a GPU"]
     fn single_capture_masks_reductions_and_empty_inputs() -> Result<()> {
         let n = Variable::new("n", 0, 512);
         let mut calls = 0;
@@ -178,7 +177,7 @@ mod capture {
     }
 
     #[test]
-    #[ignore = "requires CUDA"]
+    #[ignore = "requires a GPU"]
     fn variable_slices_cat_matmul_and_binding_guards() -> Result<()> {
         let m = Variable::new("m", 0, 12);
         let k = Variable::new("k", 0, 32);
@@ -242,12 +241,19 @@ mod capture {
     }
 
     #[test]
-    #[ignore = "compares native CUDA against Python tinygrad on the same GPU"]
+    #[ignore = "compares native GPU kernels against Python tinygrad on the same GPU"]
     fn live_python_symbolic_reference() -> Result<()> {
         let reference = std::process::Command::new("python")
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
             .args(["-m", "rust.tests.symbolic_reference"])
-            .env("DEV", "CUDA")
+            .env(
+                "DEV",
+                if cfg!(feature = "cuda") {
+                    "CUDA"
+                } else {
+                    "KFD+AMD"
+                },
+            )
             .env("DEBUG", "0")
             .output()?;
         assert!(
@@ -321,7 +327,7 @@ mod capture {
     }
 
     #[test]
-    #[ignore = "requires CUDA"]
+    #[ignore = "requires a GPU"]
     fn bitcasts_views_and_foreign_input_guards() -> Result<()> {
         let n = Variable::new("n", 1, 8);
         let s = spec([2.into(), n.dim()]);
@@ -359,7 +365,7 @@ mod capture {
     }
 
     #[test]
-    #[ignore = "requires CUDA"]
+    #[ignore = "requires a GPU"]
     fn symbolic_backward_and_overlapping_windows() -> Result<()> {
         let n = Variable::new("width", 3, 12);
         let jit = DynamicJit::capture(
@@ -400,7 +406,7 @@ mod capture {
     }
 
     #[test]
-    #[ignore = "requires CUDA"]
+    #[ignore = "requires a GPU"]
     fn dynamic_storage_and_prebound_replay() -> Result<()> {
         let n = Variable::new("n", 1, 64);
         let jit = DynamicJit::capture([spec([n.dim()])], |[x]| {
@@ -423,24 +429,24 @@ mod capture {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 #[test]
-#[ignore = "requires CUDA"]
+#[ignore = "requires a GPU"]
 fn symbolic_writeback_rebinds_offsets_and_storage() -> Result<()> {
     let offset = Variable::new("offset", 0, 8);
     let n = Variable::new("n", 2, 10);
-    let spec = InputSpec::new([n.dim()], DType::F32, Device::Cuda);
+    let spec = InputSpec::new([n.dim()], DType::F32, GPU);
     let mut jit = SymbolicJit::new([spec], |[x], b| {
         let mut part = x.shrink_symbolic(&[(offset.dim(), offset.dim() + 2)], b)?;
         part.try_assign(&(&part + 1.))?;
         Ok([])
     });
-    let a = Tensor::zeros([8]).to(Device::Cuda).materialize()?;
+    let a = Tensor::zeros([8]).to(GPU).materialize()?;
     for i in [1, 5, 1] {
         jit.run_with([&a], &Bindings::new([offset.bind(i)?])?)?;
     }
     assert_eq!(a.to_vec()?, [0., 2., 2., 0., 0., 1., 1., 0.]);
-    let b = Tensor::ones([8]).to(Device::Cuda).materialize()?;
+    let b = Tensor::ones([8]).to(GPU).materialize()?;
     jit.run_with([&b], &Bindings::new([offset.bind(1)?])?)?;
     assert_eq!(b.to_vec()?, [1., 2., 2., 1., 1., 1., 1., 1.]);
     assert!(
@@ -450,3 +456,8 @@ fn symbolic_writeback_rebinds_offsets_and_storage() -> Result<()> {
     assert_eq!(jit.specializations(), 2);
     Ok(())
 }
+
+#[cfg(feature = "cuda")]
+const GPU: Device = Device::Cuda;
+#[cfg(all(feature = "rocm", not(feature = "cuda")))]
+const GPU: Device = Device::Rocm;

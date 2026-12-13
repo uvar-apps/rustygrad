@@ -1,11 +1,11 @@
-"""Generate CUDA reference values using the checkout's own compiler."""
+"""Generate GPU reference values using the checkout's own compiler."""
 import sys
 import numpy as np
-from tinygrad import Tensor, Variable
+from tinygrad import Device, Tensor, Variable
 
 def data(*shape):
   array = ((np.arange(np.prod(shape)) * 7 % 23 - 11).astype(np.float32) / 16).reshape(shape)
-  return Tensor(array, device="CUDA").realize()
+  return Tensor(array, device=Device.DEFAULT).realize()
 
 def emit(x):
   sys.stdout.buffer.write(x.float().numpy().tobytes())

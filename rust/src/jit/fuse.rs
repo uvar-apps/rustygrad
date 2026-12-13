@@ -11,7 +11,7 @@ fn eligible(producer: &Step<Plan>, consumer: &Step<Plan>, slot: usize) -> Option
         return None;
     };
     if src.epilogue.is_some()
-        || !device.is_cuda()
+        || !device.is_native_gpu()
         || target != device
         || src.reduce.is_none()
         || dst.reduce.is_some()
@@ -36,7 +36,7 @@ fn eligible(producer: &Step<Plan>, consumer: &Step<Plan>, slot: usize) -> Option
 }
 
 pub(super) fn reductions(linear: &mut Linear<Plan>) {
-    if linear.steps.len() < 2 || crate::cuda::option("NOOPT", 0) != 0 {
+    if linear.steps.len() < 2 || crate::gpu::option("NOOPT", 0) != 0 {
         return;
     }
     let first = linear.specs.len();

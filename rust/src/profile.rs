@@ -79,9 +79,25 @@ pub(crate) fn measure<T>(
     } else {
         None
     };
+    #[cfg(feature = "rocm")]
+    let hip = if device.is_rocm() {
+        Some(crate::rocm::Event::record(
+            device.rocm_target()?,
+            crate::rocm::Queue::Compute,
+        )?)
+    } else {
+        None
+    };
     let start = Instant::now();
     let value = f()?;
     let host = || -> Result<Duration> {
+        #[cfg(feature = "rocm")]
+        if let Some(begin) = hip {
+            return begin.elapsed(&crate::rocm::Event::record(
+                device.rocm_target()?,
+                crate::rocm::Queue::Compute,
+            )?);
+        }
         device.synchronize()?;
         Ok(start.elapsed())
     };
@@ -122,6 +138,10 @@ fn label(device: Device) -> String {
         Device::Disk => "DISK",
         #[cfg(feature = "cuda")]
         Device::Cuda => "CUDA",
+        #[cfg(feature = "rocm")]
+        Device::Rocm => "ROCM",
+        #[cfg(feature = "rocm")]
+        Device::RocmOn(target) => return format!("ROCM:{}", target.ordinal),
         #[cfg(feature = "cuda")]
         Device::CudaOn(target) => return format!("CUDA:{}", target.ordinal),
         #[cfg(feature = "opencl")]

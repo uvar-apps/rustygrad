@@ -69,8 +69,8 @@ pub(crate) enum Op {
     Arange,
     Flip(Vec<usize>),
     Copy,
-    #[cfg(feature = "cuda")]
-    CudaStore,
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    GpuStore,
     Detach,
     Contiguous,
     ContiguousBackward,
@@ -944,9 +944,9 @@ impl Tensor {
             return Err("assignment does not broadcast to the destination shape".into());
         }
         let value = value.expand(self.shape());
-        #[cfg(feature = "cuda")]
-        if self.device().is_cuda()
-            && let Some(write) = self.cuda_assignment(&value)?
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        if self.device().is_native_gpu()
+            && let Some(write) = self.gpu_assignment(&value)?
         {
             return Ok(self.replace(&write));
         }

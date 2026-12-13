@@ -104,8 +104,8 @@ impl Tensor {
             | Op::Arange => {
                 return;
             }
-            #[cfg(feature = "cuda")]
-            Op::CudaStore => {
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
+            Op::GpuStore => {
                 grads.add(&rest[0], g.clone());
                 return;
             }

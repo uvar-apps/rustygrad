@@ -6,6 +6,8 @@ fn devices() -> impl Iterator<Item = Device> {
         Device::Python(rustygrad::PythonTarget::Generic),
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "rocm")]
+        Device::Rocm,
         #[cfg(feature = "cuda")]
         "CUDA:PTX"
             .parse::<rustygrad::cuda::Target>()

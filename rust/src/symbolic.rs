@@ -402,9 +402,13 @@ where
     /// Count distinct live driver functions, including any optimized variants.
     #[cfg(feature = "cuda")]
     pub fn cuda_function_count(&self) -> usize {
+        self.gpu_function_count()
+    }
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub fn gpu_function_count(&self) -> usize {
         self.cache
             .values()
-            .flat_map(TinyJit::cuda_functions)
+            .flat_map(TinyJit::gpu_functions)
             .collect::<std::collections::HashSet<_>>()
             .len()
     }
@@ -464,7 +468,7 @@ fn bind_inputs<const N: usize>(
     Ok(bindings)
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod graph;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub use graph::{DynamicJit, SymbolicTensor};

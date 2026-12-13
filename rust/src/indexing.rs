@@ -406,12 +406,16 @@ unsafe impl crate::CustomKernel for Lookup {
     fn cuda(&self, inputs: &[Tensor], out: &Tensor) -> crate::Result<(String, usize)> {
         self.source(crate::cstyle::CUDA, inputs, out)
     }
+    #[cfg(feature = "rocm")]
+    fn hip(&self, inputs: &[Tensor], out: &Tensor) -> crate::Result<(String, usize)> {
+        self.source(crate::cstyle::CUDA, inputs, out)
+    }
     #[cfg(feature = "opencl")]
     fn opencl(&self, inputs: &[Tensor], out: &Tensor) -> crate::Result<(String, usize)> {
         self.source(crate::cstyle::OPENCL, inputs, out)
     }
 }
-#[cfg(any(feature = "cuda", feature = "opencl"))]
+#[cfg(any(feature = "cuda", feature = "rocm", feature = "opencl"))]
 impl Lookup {
     fn source(
         &self,

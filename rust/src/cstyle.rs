@@ -7,7 +7,7 @@ use crate::{
 };
 use std::fmt::Write;
 pub(crate) const THREADS: u32 = 256;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub(crate) const CUDA: &str = r#"
 typedef unsigned long long u64;
 typedef long long i64;
@@ -207,7 +207,7 @@ pub(crate) fn render(
 /// The argument sequence depends on the instructions and view ranks only.
 /// Never deduplicate by concrete value, since equal dimensions can diverge
 /// at the next binding.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub(crate) fn render_dynamic(
     kernel: &Kernel,
     parallel: bool,
@@ -260,7 +260,7 @@ impl Index for usize {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 impl Index for crate::Dim {
     type Arg = crate::Dim;
     const SYMBOLIC: bool = true;
@@ -304,7 +304,7 @@ impl Index for crate::Dim {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub(crate) fn render_symbolic(
     k: &Kernel<crate::Dim>,
     parallel: bool,
@@ -432,7 +432,7 @@ fn render_inner<D: Index>(
     let dt = kernel.dtype;
     let ty = value_type(dt);
     let mut src = header.to_owned();
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     let shuffle = parallel
         && header == CUDA
         && dt == DType::F32
@@ -440,14 +440,14 @@ fn render_inner<D: Index>(
             kernel.reduce,
             Some(crate::tensor::Reduce::Sum | crate::tensor::Reduce::Max)
         );
-    #[cfg(not(feature = "cuda"))]
+    #[cfg(not(any(feature = "cuda", feature = "rocm")))]
     let shuffle = false;
     if shuffle {
         src.push_str(include_str!("cuda/reduce.cuh"));
     }
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
     let tail = kernel.epilogue.as_deref();
-    #[cfg(not(feature = "cuda"))]
+    #[cfg(not(any(feature = "cuda", feature = "rocm")))]
     let tail: Option<&Epilogue<D>> = None;
     let narrow = !host && D::narrow(kernel) && tail.is_none_or(|t| D::narrow(&t.kernel));
     let suffix = if narrow { "U" } else { "ULL" };
@@ -580,7 +580,7 @@ fn render_inner<D: Index>(
 
 /// Pack aligned flat inputs and results into two or four FP32 lanes per
 /// thread. Keep the scalar expression renderer's operation order and casts.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 pub(crate) fn vectorized(k: &Kernel, inputs: &[Tensor], width: usize) -> Option<String> {
     if !matches!(width, 2 | 4)
         || !k.size.is_multiple_of(width)
@@ -639,7 +639,7 @@ mod tests {
     fn prove_all_offsets_fit_before_narrowing() {
         let mut k = Kernel {
             dynamic: false,
-            #[cfg(feature = "cuda")]
+            #[cfg(any(feature = "cuda", feature = "rocm"))]
             epilogue: None,
             size: 1024,
             count: 1024,

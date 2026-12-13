@@ -41,6 +41,8 @@ fn decode_reordered_frames() -> Result<()> {
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "rocm")]
+        Device::Rocm,
     ];
     for device in devices {
         let mut decoder = HevcDecoder::new(device)?;

@@ -5,8 +5,12 @@ fn groups() -> Vec<[Device; 2]> {
         [Device::Cpu, Device::Cpu],
         #[cfg(feature = "cuda")]
         [Device::Cpu, Device::Cuda],
+        #[cfg(feature = "rocm")]
+        [Device::Cpu, Device::Rocm],
         #[cfg(feature = "cuda")]
         [Device::Cuda, Device::Cpu],
+        #[cfg(feature = "rocm")]
+        [Device::Rocm, Device::Cpu],
     ]
 }
 

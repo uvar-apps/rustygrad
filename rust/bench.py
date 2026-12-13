@@ -1,4 +1,4 @@
-"""Compare warm CUDA TinyJit replay, including dispatch, against this checkout of tinygrad."""
+"""Compare warm GPU TinyJit replay, including dispatch, against this checkout of tinygrad."""
 import argparse, itertools, json, os, statistics, subprocess, tempfile, time
 from pathlib import Path
 import numpy as np
@@ -36,7 +36,7 @@ ops = {
 def python_times(name, inputs, samples, repeats):
   @TinyJit
   def fn(*args): return ops[name](*args).realize()
-  device = Device["CUDA"]
+  device = Device[backend]
   if name == "symbolic":
     bindings = [(*inputs, Variable("width", 1, 4096).bind(w)) for w in (17, 257, 1024, 4096)]
     calls = itertools.cycle(bindings)
@@ -78,7 +78,7 @@ def compare(case, args):
       if name == "classifier" and i > 0: x *= (shape[0] if i == 3 else np.prod(shape[1:]))**-0.5
       if name.startswith("half"): x = x.astype(np.float16)
       np.save(Path(tmp)/f"{i}.npy", x.astype(np.float32))
-      inputs.append(Tensor(x, device="CUDA").realize())
+      inputs.append(Tensor(x, device=backend).realize())
     py, reference = python_times(name, inputs, args.samples, args.repeats)
     baseline = ""
     if args.baseline:
@@ -93,7 +93,7 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--samples', type=int, default=21)
   parser.add_argument('--repeats', type=int, default=10)
-  parser.add_argument('--binary', type=Path, help='existing Rust bench_compare executable, otherwise build it')
+  parser.add_argument('--binary', type=Path, help='existing Rust benchmark executable, otherwise build it')
   parser.add_argument('--baseline', type=Path, help='also validate and time an older bench_compare executable')
   parser.add_argument('--check-speed', action='store_true', help='exit with an error if any median exceeds Python')
   parser.add_argument('cases', nargs='*', help=', '.join(cases))
@@ -101,10 +101,14 @@ if __name__ == "__main__":
   if args.samples < 1 or args.repeats < 1: parser.error("samples and repeats must be positive")
   for case in args.cases:
     if case not in cases: parser.error(f"unknown case {case!r}")
+  dev = os.getenv("DEV", "CUDA")
+  if dev not in ("CUDA", "HIP", "KFD+AMD"): parser.error("set DEV=CUDA, HIP or KFD+AMD")
+  backend = "CUDA" if dev == "CUDA" else Device.DEFAULT
+  feature, example = ("cuda", "bench_compare") if dev == "CUDA" else ("rocm", "bench_rocm")
   if args.binary is None:
-    subprocess.run(['cargo','build','--release','--features','cuda','--example','bench_compare'], check=True)
-    args.binary = Path(os.getenv('CARGO_TARGET_DIR', 'target'))/'release/examples/bench_compare'
-  print(f"Median CUDA replay in us ({args.samples} samples of {args.repeats})")
+    subprocess.run(['cargo','build','--release','--features',feature,'--example',example], check=True)
+    args.binary = Path(os.getenv('CARGO_TARGET_DIR', 'target'))/'release/examples'/example
+  print(f"Median {dev} replay in us ({args.samples} samples of {args.repeats})")
   baseline = f" {'Baseline':>10}" if args.baseline else ""
   print(f"{'case':<12} {'Python':>10}{baseline} {'Rust':>10} {'Py/Rust':>9} {'max abs err':>12}")
   slower = [case for case in args.cases or cases if compare(case, args) < 1]

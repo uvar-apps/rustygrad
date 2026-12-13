@@ -1,4 +1,4 @@
-//! Compare the interpreter's lane mapping with host arithmetic and CUDA.
+//! Compare the interpreter's lane mapping with host arithmetic and GPU execution.
 use rustygrad::{DType, Device, PythonTarget, Result, Tensor, TinyJit, profile};
 #[test]
 fn warp_fragments() -> Result<()> {
@@ -15,6 +15,8 @@ fn warp_fragments() -> Result<()> {
             Device::Python(PythonTarget::Sm75),
             #[cfg(feature = "cuda")]
             Device::Cuda,
+            #[cfg(feature = "rocm")]
+            Device::Rocm,
         ] {
             let (x, y) = (a.to(device), b.to(device));
             let x = x.materialize()?;
@@ -31,10 +33,12 @@ fn warp_fragments() -> Result<()> {
                 assert_eq!(output.to_bytes()?, reference);
             }
             if std::env::var("TC").as_deref() != Ok("0") {
-                assert_eq!(
-                    p.events.iter().filter(|e| e.name == "mma_m16n8k8").count(),
-                    2
-                );
+                let label = match device {
+                    #[cfg(feature = "rocm")]
+                    Device::Rocm => "rocblas_gemm",
+                    _ => "mma_m16n8k8",
+                };
+                assert_eq!(p.events.iter().filter(|e| e.name == label).count(), 2);
             }
         }
     }

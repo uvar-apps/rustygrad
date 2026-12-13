@@ -72,6 +72,10 @@ unsafe impl CustomKernel for Project {
     fn cuda(&self, _: &[Tensor], out: &Tensor) -> Result<(String, usize)> {
         Ok(self.source(crate::cstyle::CUDA, out.numel()))
     }
+    #[cfg(feature = "rocm")]
+    fn hip(&self, _: &[Tensor], out: &Tensor) -> Result<(String, usize)> {
+        Ok(self.source(crate::cstyle::CUDA, out.numel()))
+    }
     #[cfg(feature = "opencl")]
     fn opencl(&self, _: &[Tensor], out: &Tensor) -> Result<(String, usize)> {
         Ok(self.source(crate::cstyle::OPENCL, out.numel()))
@@ -123,7 +127,7 @@ unsafe impl CustomKernel for Project {
     }
 }
 
-#[cfg(any(feature = "cuda", feature = "opencl"))]
+#[cfg(any(feature = "cuda", feature = "rocm", feature = "opencl"))]
 impl Project {
     fn source(&self, header: &str, count: usize) -> (String, usize) {
         let Self {
@@ -171,6 +175,8 @@ mod tests {
             Device::Cpu,
             #[cfg(feature = "cuda")]
             Device::Cuda,
+            #[cfg(feature = "rocm")]
+            Device::Rocm,
             #[cfg(feature = "opencl")]
             Device::Cl,
             #[cfg(feature = "webgpu")]

@@ -1,10 +1,10 @@
 //! Pluggable operations for kernels that require their own launch.
 use crate::{DType, Result, Tensor};
 
-/// Implement a CPU operation and, optionally, its CUDA counterpart.
+/// Implement a CPU operation and, optionally, its GPU counterparts.
 ///
 /// # Safety
-/// When returning a CUDA or OpenCL program, validate the supplied input and output
+/// When returning a CUDA, HIP or OpenCL program, validate the supplied input and output
 /// shapes and dtypes. The program must expose an extern "C" global function
 /// named run (an OpenCL kernel for OpenCL), taking the output pointer followed by each input pointer. For
 /// a 1D launch rounded up to whole blocks it must guard excess threads, read
@@ -14,6 +14,10 @@ pub unsafe trait CustomKernel: std::fmt::Debug {
     fn cpu(&self, inputs: &[&[u8]], output: &mut [u8]) -> Result<()>;
     fn cuda(&self, _inputs: &[Tensor], _output: &Tensor) -> Result<(String, usize)> {
         Err("custom kernel has no CUDA implementation".into())
+    }
+    /// HIP C++ uses the same pointer convention and launch geometry as CUDA.
+    fn hip(&self, _inputs: &[Tensor], _output: &Tensor) -> Result<(String, usize)> {
+        Err("custom kernel has no HIP implementation".into())
     }
     fn opencl(&self, _inputs: &[Tensor], _output: &Tensor) -> Result<(String, usize)> {
         Err("custom kernel has no OpenCL implementation".into())
@@ -93,12 +97,16 @@ unsafe impl CustomKernel for Sponge {
     fn cuda(&self, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
         self.source(crate::cstyle::CUDA, inputs, output)
     }
+    #[cfg(feature = "rocm")]
+    fn hip(&self, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
+        self.source(crate::cstyle::CUDA, inputs, output)
+    }
     #[cfg(feature = "opencl")]
     fn opencl(&self, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
         self.source(crate::cstyle::OPENCL, inputs, output)
     }
 }
-#[cfg(any(feature = "cuda", feature = "opencl"))]
+#[cfg(any(feature = "cuda", feature = "rocm", feature = "opencl"))]
 impl Sponge {
     fn source(&self, header: &str, inputs: &[Tensor], output: &Tensor) -> Result<(String, usize)> {
         assert_eq!(inputs.len(), 1);

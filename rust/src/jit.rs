@@ -1,5 +1,5 @@
 //! Graph export, scheduling, device compilation, linking and repeated execution.
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 mod fuse;
 mod memory;
 mod opt;
@@ -206,7 +206,7 @@ impl Export {
             let slot = linear.slot(&out, &mut slots, symbolic)?;
             linear.outputs.push((slot, TensorSpec::from(&out)));
         }
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         fuse::reductions(&mut linear);
         Ok(Schedule(linear))
     }
@@ -278,12 +278,11 @@ impl Schedule {
 }
 
 impl Compiled {
-    #[cfg(feature = "cuda")]
-    pub(crate) fn bind_cuda(
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn bind_gpu(
         specs: Vec<TensorSpec>,
         outputs: Vec<(usize, TensorSpec)>,
-        device: Device,
-        kernels: impl Iterator<Item = Result<(crate::cuda::Program, Vec<usize>)>>,
+        kernels: impl Iterator<Item = Result<(Program, Vec<usize>)>>,
     ) -> Result<Self> {
         let steps = kernels
             .map(|pair| pair.map(|(program, indices)| Step::Run(program, indices)))
@@ -294,7 +293,7 @@ impl Compiled {
                 steps,
                 outputs,
             },
-            |program| Ok(Program::from_cuda(program, device)),
+            Ok,
         )
     }
     fn build<P>(linear: Linear<P>, compile: impl Fn(P) -> Result<Program>) -> Result<Self> {
@@ -407,13 +406,13 @@ impl Linked<'_> {
 /// ```
 pub struct TinyJit<const N: usize, const M: usize>(Compiled);
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 thread_local! {
     static STORES: std::cell::RefCell<Vec<Vec<Tensor>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[cfg(feature = "cuda")]
-pub(crate) fn record_cuda_store(write: &Tensor) {
+#[cfg(any(feature = "cuda", feature = "rocm"))]
+pub(crate) fn record_gpu_store(write: &Tensor) {
     STORES.with_borrow_mut(|stack| {
         if let Some(writes) = stack.last_mut() {
             writes.push(write.clone());
@@ -421,7 +420,7 @@ pub(crate) fn record_cuda_store(write: &Tensor) {
     });
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "rocm"))]
 fn capture_stores<T>(f: impl FnOnce() -> Result<T>) -> Result<(T, Vec<Tensor>)> {
     // A nested capture or an early return must leave the outer trace intact.
     struct Trace;
@@ -452,9 +451,9 @@ impl<const N: usize, const M: usize> TinyJit<N, M> {
         symbolic: bool,
     ) -> Result<Self> {
         let inputs = std::array::from_fn(|i| examples[i].as_param(i));
-        #[cfg(feature = "cuda")]
+        #[cfg(any(feature = "cuda", feature = "rocm"))]
         let (outputs, effects) = capture_stores(|| f(inputs))?;
-        #[cfg(not(feature = "cuda"))]
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
         let (outputs, effects) = (f(inputs)?, Vec::new());
         let graph = Export {
             specs: examples.into_iter().map(TensorSpec::from).collect(),
@@ -464,10 +463,10 @@ impl<const N: usize, const M: usize> TinyJit<N, M> {
             graph.schedule_with_effects(effects, symbolic)?.compile()?,
         ))
     }
-    #[cfg(feature = "cuda")]
-    pub(crate) fn cuda_functions(&self) -> impl Iterator<Item = usize> + '_ {
+    #[cfg(any(feature = "cuda", feature = "rocm"))]
+    pub(crate) fn gpu_functions(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.linear.steps.iter().flat_map(|step| match step {
-            Step::Run(p, _) => p.cuda_functions(),
+            Step::Run(p, _) => p.gpu_functions(),
             _ => Vec::new(),
         })
     }

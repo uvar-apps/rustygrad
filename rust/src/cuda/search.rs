@@ -9,12 +9,7 @@ use crate::{
 use cudarc::driver::{CudaFunction, CudaStream, sys::CUevent_flags::CU_EVENT_DEFAULT};
 use std::{cell::Cell, sync::Arc};
 
-pub(crate) fn option(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(default)
-}
+use crate::gpu::option;
 
 pub(super) struct Candidate(pub CudaFunction, pub LaunchConfig);
 pub(super) enum Launch {

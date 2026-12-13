@@ -1,10 +1,10 @@
-"""Write the raw CUDA results for the native cast matrix in cuda_runtime.rs."""
+"""Write the raw GPU results for the native cast matrix in the runtime tests."""
 import sys
-from tinygrad import Tensor, dtypes
+from tinygrad import Device, Tensor, dtypes
 
 def main():
   formats = [getattr(dtypes, name) for name in sys.argv[1:]]
-  values = Tensor([0., 0.125, 0.25, 0.4, 0.75, 1., 2., 3., 5., 7., 11., 14., 25., 31., 57., 100.], device="CUDA")
+  values = Tensor([0., 0.125, 0.25, 0.4, 0.75, 1., 2., 3., 5., 7., 11., 14., 25., 31., 57., 100.], device=Device.DEFAULT)
   for source in formats:
     data = values.cast(source).realize()
     for destination in formats:

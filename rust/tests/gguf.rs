@@ -29,6 +29,8 @@ for ty,(n,width) in _GGML_QUANT.items():
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
+        #[cfg(feature = "rocm")]
+        Device::Rocm,
         #[cfg(feature = "opencl")]
         Device::Cl,
         #[cfg(feature = "webgpu")]
@@ -121,7 +123,9 @@ fn split_files_and_sharded_weights() -> Result<()> {
         Device::Cpu,
         #[cfg(feature = "cuda")]
         Device::Cuda,
-        #[cfg(not(feature = "cuda"))]
+        #[cfg(all(feature = "rocm", not(feature = "cuda")))]
+        Device::Rocm,
+        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
         Device::Cpu,
     ];
     for axis in [0, 1] {

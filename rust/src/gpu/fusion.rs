@@ -1,17 +1,16 @@
-//! Select CUDA schedules for reductions whose producers and consumers
+//! Select GPU schedules for reductions whose producers and consumers
 //! can share data in registers. Keep the differentiable graph intact.
-use super::Program;
 use crate::{
-    Binary, DType, Result, Scalar, Tensor, Unary,
+    Binary, DType, Scalar, Tensor, Unary,
     tensor::{Op, Reduce},
 };
 
 pub(crate) struct Fusion {
     pub label: &'static str,
     pub inputs: Vec<Tensor>,
-    src: String,
-    threads: usize,
-    bytes: usize,
+    pub src: String,
+    pub threads: usize,
+    pub bytes: usize,
 }
 
 fn lazy(t: &Tensor) -> bool {
@@ -68,15 +67,6 @@ impl Fusion {
         }
     }
 
-    pub fn compile(self) -> Result<Program> {
-        Program::custom(
-            self.inputs[0].device().cuda_target()?,
-            self.src,
-            self.threads,
-            self.bytes,
-        )
-    }
-
     // Require the exact shared numerator, scale and row axes. A different
     // denominator, even one of identical shape, must use ordinary lowering.
     fn softmax(t: &Tensor) -> Option<Self> {
@@ -116,8 +106,8 @@ impl Fusion {
         row_reduction(max, Reduce::Max, x)?;
         let src = format!(
             "constexpr unsigned WIDTH={width};\n{}\n{}",
-            include_str!("reduce.cuh"),
-            include_str!("softmax.cu")
+            include_str!("../cuda/reduce.cuh"),
+            include_str!("../cuda/softmax.cu")
         );
         Some(Self {
             label: "softmax",
@@ -184,7 +174,7 @@ impl Fusion {
         let threads = t.numel() / tile;
         let src = format!(
             "constexpr unsigned GROUPS={groups}, CI={ci}, CO={co}, H={h}, W={width}, OH={oh}, OW={ow}, KH={kh}, KW={kw}, SH={sh}, SW={sw}, DH={dh}, DW={dw}, TILE={tile}, TOTAL={threads};\n{}",
-            include_str!("conv.cu")
+            include_str!("../cuda/conv.cu")
         );
         Some(Self {
             label: "conv2d",
