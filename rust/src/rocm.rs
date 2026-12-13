@@ -253,68 +253,29 @@ impl Program {
     }
 }
 
-/// One compiled function with an argument layout independent of all bindings.
-pub(crate) struct SymbolicProgram {
-    target: Target,
-    function: Kernel,
-    params: Vec<crate::Dim>,
-    size: crate::Dim,
-    itemsize: usize,
-    parallel: bool,
+pub(crate) fn compile_symbolic(target: Target, src: String) -> Result<Kernel> {
+    compile(target, src)
 }
-impl SymbolicProgram {
-    pub fn compile(
+impl Program {
+    pub(crate) fn bind(
         target: Target,
-        k: &ScalarKernel<crate::Dim>,
-        inputs: &[crate::DType],
-    ) -> Result<Self> {
-        let parallel = k.reduce.is_some() && option("NOOPT", 0) == 0 && k.size.maximum()? <= 4096;
-        let (source, params) = crate::cstyle::render_symbolic(k, parallel, inputs);
-        if 1 + inputs.len() + params.len() > 512 {
-            return Err("symbolic kernel exceeds HIP argument budget".into());
-        }
-        Ok(Self {
-            target,
-            function: compile(target, source)?,
-            params,
-            size: k.size.clone(),
-            itemsize: k.dtype.itemsize(),
-            parallel,
-        })
-    }
-    pub fn bind(&self, b: &crate::Bindings) -> Result<Program> {
-        let n = u32::try_from(self.size.resolve(b)?)?;
-        let threads = if self.parallel {
-            128
-        } else {
-            crate::cstyle::THREADS
-        };
-        let grid = if self.parallel {
-            n
-        } else {
-            n.div_ceil(threads)
-        };
-        if grid > i32::MAX as u32 {
-            return Err("symbolic grid overflow".into());
-        }
+        function: Kernel,
+        grid: u32,
+        block: u32,
+        parameters: Box<[u64]>,
+        size: usize,
+    ) -> Self {
         let cfg = LaunchConfig {
             grid_dim: (grid, 1, 1),
-            block_dim: (threads, 1, 1),
+            block_dim: (block, 1, 1),
             shared_mem_bytes: 0,
         };
-        let parameters = self
-            .params
-            .iter()
-            .map(|d| Ok(d.resolve(b)? as u64))
-            .collect::<Result<_>>()?;
-        Ok(Program {
-            target: self.target,
-            gemm: None,
-            launch: (n != 0).then(|| Launch::Fixed(Candidate(self.function.clone(), cfg))),
+        Self {
+            target,
             parameters,
-            size: (n as usize)
-                .checked_mul(self.itemsize)
-                .ok_or("symbolic size overflow")?,
-        })
+            size,
+            gemm: None,
+            launch: (grid != 0).then_some(Launch::Fixed(Candidate(function, cfg))),
+        }
     }
 }

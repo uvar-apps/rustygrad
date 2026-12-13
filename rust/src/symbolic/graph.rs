@@ -723,10 +723,11 @@ impl<const N: usize, const M: usize> DynamicJit<N, M> {
         specs: [InputSpec; N],
         f: impl FnOnce([SymbolicTensor; N]) -> [SymbolicTensor; M],
     ) -> Result<Self> {
-        let device = specs
-            .first()
-            .ok_or("symbolic capture requires a device input")?
-            .device;
+        #[cfg(feature = "cuda")]
+        let default = Device::Cuda;
+        #[cfg(not(feature = "cuda"))]
+        let default = Device::Rocm;
+        let device = specs.first().map_or(default, |s| s.device);
         if !device.is_native_gpu() || specs.iter().any(|s| s.device != device) {
             return Err("expected a single GPU device".into());
         }

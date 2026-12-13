@@ -1,9 +1,6 @@
 //! Optional C ABI for the upstream tinygrad command encoder. The paired
 //! ctypes module owns every returned allocation token exactly once.
-use rustygrad::{
-    Result,
-    cuda::{self, CudaBuffer as GpuBuffer, Kernel, Queue, Renderer, Target},
-};
+use rustygrad::cuda::{self, CudaBuffer as GpuBuffer, Kernel, Queue, Renderer, Target};
 use std::{
     ffi::{CStr, CString, c_char},
     sync::Mutex,
