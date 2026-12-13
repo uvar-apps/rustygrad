@@ -74,6 +74,7 @@ impl Timestamp {
 pub(crate) struct Event {
     ptr: Ptr,
     target: Target,
+    recorded: Instant,
 }
 impl Event {
     pub fn record(target: Target, q: Queue) -> Result<Self> {
@@ -83,7 +84,11 @@ impl Event {
         // SAFETY: initialize the handle before recording on this target's stream.
         unsafe {
             h.check((h.hipEventCreate)(&mut ptr))?;
-            let event = Self { ptr, target };
+            let event = Self {
+                ptr,
+                target,
+                recorded: Instant::now(),
+            };
             h.check((h.hipEventRecord)(ptr, stream))?;
             Ok(event)
         }
@@ -101,9 +106,21 @@ impl Event {
         unsafe {
             h.check((h.hipEventElapsedTime)(&mut ms, self.ptr, end.ptr))?;
         }
-        Ok(Duration::from_secs_f64(ms as f64 / 1000.))
+        // HIP can report a negative interval even for ordered events. The
+        // end event has completed, so the host interval includes all work.
+        Ok(event_duration(ms, self.recorded.elapsed()))
     }
 }
+
+fn event_duration(ms: f32, host: Duration) -> Duration {
+    Duration::try_from_secs_f64(f64::from(ms) / 1000.).unwrap_or_else(|_| {
+        if crate::gpu::option("DEBUG", 0) >= 2 {
+            eprintln!("ROCm reported {ms} ms for ordered events, using host time {host:?}");
+        }
+        host
+    })
+}
+
 impl Drop for Event {
     fn drop(&mut self) {
         if let Ok(h) = self.target.activate() {
@@ -165,5 +182,15 @@ impl Signal {
             std::thread::yield_now();
         }
         Ok(())
+    }
+}
+
+#[test]
+fn invalid_hip_intervals_fall_back_to_host_time() {
+    let host = Duration::from_millis(3);
+    assert_eq!(event_duration(0., host), Duration::ZERO);
+    assert_eq!(event_duration(1.25, host), Duration::from_micros(1250));
+    for ms in [-0.001, f32::NAN, f32::INFINITY, f32::MAX] {
+        assert_eq!(event_duration(ms, host), host);
     }
 }

@@ -49,6 +49,8 @@ The [disk cache](src/gpu/cache.rs) checks source, architecture, compiler mode, v
 
 ## Benchmark results
 
+For profiling and launch tuning, a successful HIP query can occasionally return an invalid time interval. Since 0.3.0, Rust falls back to the host time from event submission through synchronization for that sample. This includes host overhead. Set `DEBUG=2` to see when it happens. HIP API errors still propagate.
+
 <!-- --8<-- [start:rocm-results] -->
 
 On 13 December 2026 the AMD Ryzen AI Max+ 395 with Radeon 8060S graphics (`gfx1151`, 40 compute units, 128 GB unified memory) ran Rust faster on all 12 warm-replay cases against both Python backends. The host ran CachyOS, ROCm gfx1151 package 10.1.0-1, Rust 1.100.1, Python 3.13.14 and NumPy 2.5.5. Both implementations came from the same checkout. Python used its original runtime. The Rust executable ran directly on HIP.
