@@ -30,6 +30,20 @@ fn device_selection_and_transfers() -> Result<()> {
 }
 
 #[test]
+fn device_output_initialized_by_copies() -> Result<()> {
+    let target = Target::default();
+    let source = RocmBuffer::upload(target, &[1, 2, 3, 4])?;
+    // SAFETY: the two copies initialize every byte on the compute stream
+    // before read uses it. The zero-length allocation has no bytes to read.
+    let (out, empty) = unsafe { (RocmBuffer::empty(target, 8)?, RocmBuffer::empty(target, 0)?) };
+    out.view(0, 4)?.copy_from(&source)?;
+    out.view(4, 4)?.copy_from(&source)?;
+    assert_eq!(out.read()?, [1, 2, 3, 4, 1, 2, 3, 4]);
+    assert!(empty.read()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn mapped_pinned_host_and_subbuffers() -> Result<()> {
     let target = Target::default();
     let buffer = RocmBuffer::pinned(target, 32)?;

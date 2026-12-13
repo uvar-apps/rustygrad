@@ -126,6 +126,16 @@ impl RocmBuffer {
         }
         Ok(Self::wrap(target, p, len, Kind::Device, None))
     }
+    /// Allocate device storage for a kernel or copy that overwrites its output.
+    /// Uses the same stream-ordered allocator as `zeros` and skips its memset.
+    ///
+    /// # Safety
+    /// Initialize every byte that is read or transferred from this buffer,
+    /// including through a view. Order those writes before dependent operations.
+    pub unsafe fn empty(target: Target, len: usize) -> Result<Self> {
+        Self::uninit(target, len)
+    }
+
     pub fn zeros(target: Target, len: usize) -> Result<Self> {
         let data = Self::uninit(target, len)?;
         if len != 0 {
