@@ -1,10 +1,23 @@
 [package]
-name = "rustygrad"
+name = "rustygrad-rs"
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "Native Rust port of tinygrad's lazy tensor and autograd core"
-publish = false
+description = "Lazy tensors, automatic differentiation and JIT compilation in Rust with CPU, CUDA and ROCm backends"
+repository = "https://github.com/uvar-apps/rustygrad"
+readme = "CRATE.md"
+keywords = ["tensor", "autograd", "deep-learning", "cuda", "rocm"]
+categories = ["science", "mathematics"]
+include = ["src/**", "assets/**", "examples/**", "tests/**/*.rs", "LICENSE", "CRATE.md"]
+publish = ["crates-io"]
+
+[lib]
+name = "rustygrad"
+
+[package.metadata.docs.rs]
+# Select bindings explicitly so the documentation build does not need nvcc.
+features = ["cuda", "cudarc/cuda-13000", "rocm", "clang", "opencl", "webgpu", "serve"]
+targets = ["x86_64-unknown-linux-gnu"]
 
 [features]
 serve = ["dep:axum", "dep:chrono", "dep:minijinja", "dep:minijinja-contrib", "dep:tokio", "dep:tokio-stream"]

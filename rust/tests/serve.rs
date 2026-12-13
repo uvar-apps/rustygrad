@@ -109,6 +109,20 @@ fn chat_api() -> Result<()> {
     let url = format!("http://{}", listener.local_addr()?);
     let (shutdown, rx) = tokio::sync::oneshot::channel();
     let client = std::thread::spawn(move || -> Result<()> {
+        let html = ureq::get(format!("{url}/"))
+            .call()?
+            .body_mut()
+            .read_to_string()?;
+        let script = html
+            .split_once(r#"<script src="./"#)
+            .and_then(|(_, src)| src.split_once('"'))
+            .ok_or("missing chat script")?
+            .0;
+        let js = ureq::get(format!("{url}/{script}"))
+            .call()?
+            .body_mut()
+            .read_to_string()?;
+        assert!(js.contains("markdownit"));
         let models = ureq::get(format!("{url}/v1/models"))
             .call()?
             .body_mut()

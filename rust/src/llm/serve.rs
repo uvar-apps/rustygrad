@@ -101,10 +101,8 @@ impl Server {
         listener.set_nonblocking(true)?;
         let (tx, rx) = mpsc::sync_channel(32);
         let list = json!({"object":"list","data":[{"id":self.name,"object":"model"}]});
-        const HTML: &str = include_str!("../../../tinygrad/llm/chat.html");
-        const MD: &str = include_str!(
-            "../../../tinygrad/viz/assets/cdn.jsdelivr.net/npm/markdown-it@15.0.1/dist/browser/markdown-it.umd.min.js"
-        );
+        const HTML: &str = include_str!("../../assets/chat.html");
+        const MD: &str = include_str!("../../assets/markdown-it.umd.min.js");
         let routes=Router::new()
             .route("/",get(||async{Html(HTML)}))
             .route("/assets/cdn.jsdelivr.net/npm/markdown-it@15.0.1/dist/browser/markdown-it.umd.min.js",
