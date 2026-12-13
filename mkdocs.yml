@@ -26,7 +26,7 @@ nav:
     - Intro: developer/developer.md
     - Layout: developer/layout.md
     - Speed: developer/speed.md
-    - Rust GPU benchmarks: developer/rust.md
+    - Rust CPU and GPU benchmarks: developer/rust.md
     - UOp: developer/uop.md
     - Runtime:
       - developer/runtime.md

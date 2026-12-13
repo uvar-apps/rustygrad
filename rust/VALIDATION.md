@@ -1,5 +1,18 @@
 # Rust port validation
 
+## Zen 5 CPU on 13 December 2026
+
+The [CPU guide](CPU.md) describes the compiled backend at `5bffd9731` on a Ryzen AI Max+ 395. The [paired measurements](CPU.md#strix-halo-results) compare Rust with the checkout’s Python CPU renderer. Both the interpreter and Clang backend trained the XOR example to loss 0.001007 at step 100.
+
+| Check | Outcome |
+| --- | --- |
+| Native `clang,serve` suite with live Python comparisons | 94 passed, including doctests. Zero failures or ignored tests. |
+| [Focused Clang tests](tests/clang.rs) | All five passed with 1, 3 and 16 Rayon workers, in separate `NOOPT=1` and `TC=0` runs, and from an unpacked Cargo archive. All five also passed on the Intel i7-9750H without AVX-512. |
+| Generated C | All five tests passed with Clang AddressSanitizer and UndefinedBehaviorSanitizer instrumentation of the generated shared libraries. Leak detection was disabled. Disassembly of the matrix kernel showed packed FP32 fused multiply-add instructions using ZMM registers. |
+| Regressions | Default Rust suite on the Intel host passed 72 tests with 12 ignored. The eight shared matrix and convolution tests passed separately on the RTX 2070 Max-Q and gfx1151. |
+
+## GPU validation
+
 The [CUDA guide](CUDA.md) describes the current device, memory and compiler tests. It reports runs of upstream Python tests through the Rust CUDA adapter separately from native Rust tests. The [paired benchmarks](PERFORMANCE.md) check warm replay against Python.
 
 ## ROCm on 13 December 2026

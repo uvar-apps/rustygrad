@@ -12,7 +12,7 @@ Run commands from the repository root. The default CPU backend interprets tensor
 | `rocm` | [AMD HIP runtime, HIPRTC, hipcc and AMDGCN assembly](ROCM.md) | Linux with HIP, HIPRTC and rocBLAS. hipcc and ROCm LLVM for offline compilation and assembly |
 | `opencl` | OpenCL C compilation and execution on the first GPU | OpenCL loader and GPU driver with fp64 support for compact float conversion |
 | `webgpu` | WGSL compute shaders on the high-performance Vulkan adapter | A hardware Vulkan driver. The complete WebGPU tests require native wgpu extensions for 64-bit integers and doubles. |
-| `clang` | Parallel native CPU kernels when `RUSTYGRAD_CPU=clang` | Clang on PATH and a host that supports shared libraries |
+| `clang` | [Compiled CPU kernels, persistent workers and AVX-512](CPU.md) when `RUSTYGRAD_CPU=clang` | Clang on PATH and a host that supports shared libraries |
 | `serve` | Local chat service, template rendering, tool call parsing and streaming | A trusted local checkpoint |
 | `hevc` | Annex B video decoding to NV12 with FFmpeg | FFmpeg development libraries, pkg-config and libclang. CUDA decoding also needs CUVID support in FFmpeg and the NVIDIA driver |
 
@@ -30,7 +30,7 @@ DEV=CUDA cargo run --release --features cuda --example xor
 DEV=ROCM cargo run --release --features rocm --example xor
 DEV=CL cargo run --release --features opencl --example xor
 DEV=WEBGPU cargo run --release --features webgpu --example xor
-RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
+DEV=CPU RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 ```
 
 `DEV=PYTHON` runs the Rust instruction interpreter with 32 lanes. `DEV=PYTHON::sm_75` also emulates the register layout of aligned Turing tensor products. Both run on the host and work without a Python installation. Select `DEV=CUDA` for NVIDIA or `DEV=ROCM` for AMD. The [ROCm guide](ROCM.md) covers AMD compiler selection, WMMA and FP32 tiling, HIP queues, upstream testing and the [Strix Halo benchmarks](ROCM.md#benchmark-results).
@@ -43,9 +43,10 @@ On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and e
 
 ## Compare performance with Python tinygrad
 
-Run the [paired benchmark](bench.py) at the repository root with NumPy installed and the GPU otherwise idle. It builds a release executable, checks the full output of each workload against this Python checkout and compares warm replay times. The changing-width benchmark uses Rust `DynamicJit` and Python `TinyJit`. Fixed-shape cases use `TinyJit` in both languages. Use `--check-speed` to fail the command if any Rust median exceeds Python. See [performance results and methodology](PERFORMANCE.md) for shapes, precision, baseline and limitations.
+Run the [paired benchmark](bench.py) at the repository root with NumPy installed and the target device otherwise idle. It builds a release executable, checks the full output of each workload against this Python checkout and compares warm replay times. Fixed shapes use `TinyJit` in both languages. The changing-width case uses Rust `SymbolicJit` on CPU, Rust `DynamicJit` on GPU and Python `TinyJit`. Use `--check-speed` to fail the command if any Rust median exceeds Python. See [Zen 5 CPU](CPU.md#strix-halo-results), [CUDA](PERFORMANCE.md) and [ROCm](ROCM.md#benchmark-results) for timings and limitations.
 
 ```sh
+DEV=CPU python -m rust.bench --check-speed
 DEV=CUDA python -m rust.bench --check-speed
 DEV=KFD+AMD python -m rust.bench --samples 31 --repeats 25 --check-speed
 DEV=CUDA python -m rust.bench --repeats 1 half1024 classifier weight_grad

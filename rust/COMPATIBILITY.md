@@ -6,6 +6,7 @@ The Rust API uses ownership, explicit options and typed return values. The [inve
 
 | Area | Examples checked | Important limits |
 | --- | --- | --- |
+| [Compiled CPU](CPU.md) | Persistent Rayon workers, AVX-512 matrix products and gradients, FP16 widening, grouped convolution, masked edges, JIT rebinding and scalar fallbacks | Requires `clang` and `RUSTYGRAD_CPU=clang`. Specialized kernels require AVX-512F and F16C on x86-64. Fused arithmetic and widening can change rounding. The CPU symbolic API caches one schedule per binding. |
 | [Tensor graphs](tests/core.rs) | Broadcasting, views, batched products, grouped convolution, reductions, gradient accumulation and finite differences | CUDA and ROCm assignments can write shared storage. Repeated expansions and overlapping windows reject writes. Other devices retain handle replacement semantics. Python indexing syntax and assignment through arbitrary views differ. |
 | [Dtypes](tests/dtype.rs) | All concrete storage types, promotion pairs, bitcasts, mixed precision, Threefry, SHA-3, integer extremes | Weak type handling covers scalar literals. General weak-expression range analysis, pointer, vector and image types remain incomplete. |
 | [Movement and indexing](tests/indexing.rs) | Gather, scatter, sorting, top-k and cumulative operations | Some implementations use dense masks or pairwise comparisons and can require quadratic work or storage. |
