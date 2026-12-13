@@ -6,6 +6,7 @@ pub enum Renderer {
     #[default]
     Hiprtc,
     Hipcc,
+    Amdgcn,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -111,6 +112,7 @@ impl FromStr for Target {
         target.renderer = match fields.next() {
             None | Some("" | "ROCM" | "HIPRTC") => Renderer::Hiprtc,
             Some("HIPCC") => Renderer::Hipcc,
+            Some("AMDGCN") => Renderer::Amdgcn,
             Some(other) => return Err(format!("unknown ROCM renderer {other}").into()),
         };
         if let Some(arch) = fields.next()

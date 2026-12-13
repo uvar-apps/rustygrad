@@ -11,7 +11,7 @@ use crate::gpu::option;
 use crate::{Result, Tensor};
 pub use buffer::RocmBuffer;
 use compiler::compile;
-pub use compiler::{Arg, Kernel, LaunchConfig, compile_freestanding, disassemble};
+pub use compiler::{Arg, Kernel, LaunchConfig, assemble_amdgpu, compile_freestanding, disassemble};
 pub(crate) use queue::Event;
 pub use queue::{Queue, Signal, Timestamp};
 pub use runtime::{DeviceInfo, Renderer, Target, device_count};

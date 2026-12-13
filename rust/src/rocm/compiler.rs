@@ -71,9 +71,7 @@ fn command(cmd: &mut Command) -> Result<Vec<u8>> {
     }
     Ok(out.stdout)
 }
-/// Compile the upstream HIP renderer's self-contained C++ preamble.
-/// It declares its own vector types and builtins, so omit the HIP headers.
-pub fn compile_freestanding(arch: &str, src: &str) -> Result<Vec<u8>> {
+fn validate_arch(arch: &str) -> Result<()> {
     if !arch.starts_with("gfx")
         || !arch
             .chars()
@@ -81,54 +79,87 @@ pub fn compile_freestanding(arch: &str, src: &str) -> Result<Vec<u8>> {
     {
         return Err("invalid GPU architecture".into());
     }
+    Ok(())
+}
+fn llvm(tool: &str) -> std::path::PathBuf {
+    ["lib/llvm/bin", "llvm/bin"]
+        .into_iter()
+        .map(|p| root().join(p).join(tool))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| tool.into())
+}
+
+enum HipccOutput {
+    Code,
+    Assembly,
+    Freestanding,
+}
+fn hipcc(arch: &str, src: &str, output: HipccOutput) -> Result<Vec<u8>> {
+    validate_arch(arch)?;
     let dir = tempfile::tempdir()?;
     let input = dir.path().join("kernel.hip");
+    let result = dir.path().join("kernel.out");
+    let mut cmd = Command::new(root().join("bin/hipcc"));
+    cmd.args(["-O3", "-std=c++17", "--genco", "--no-gpu-bundle-output"])
+        .arg(format!("--offload-arch={arch}"));
+    if matches!(output, HipccOutput::Freestanding) {
+        fs::write(&input, src)?;
+        cmd.args(["-nogpuinc", "-mcumode", "-D__HIPCC_RTC__"]);
+    } else {
+        fs::write(&input, format!("#include <hip/hip_runtime.h>\n{src}"))?;
+        if matches!(output, HipccOutput::Assembly) {
+            cmd.arg("-S");
+        }
+    }
+    command(cmd.arg(input).arg("-o").arg(&result))?;
+    Ok(fs::read(result)?)
+}
+
+/// Assemble and link AMDGPU ISA text including its HSA kernel descriptors.
+pub fn assemble_amdgpu(arch: &str, src: &str) -> Result<Vec<u8>> {
+    validate_arch(arch)?;
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("kernel.s");
+    let object = dir.path().join("kernel.o");
     let output = dir.path().join("kernel.hsaco");
     fs::write(&input, src)?;
     command(
-        Command::new(root().join("bin/hipcc"))
-            .args([
-                "-O3",
-                "-std=c++17",
-                "--genco",
-                "--no-gpu-bundle-output",
-                "-nogpuinc",
-                "-mcumode",
-                "-D__HIPCC_RTC__",
-            ])
-            .arg(format!("--offload-arch={arch}"))
+        Command::new(llvm("llvm-mc"))
+            .args(["-triple=amdgcn-amd-amdhsa", "-filetype=obj"])
+            .arg(format!("-mcpu={arch}"))
             .arg(input)
+            .arg("-o")
+            .arg(&object),
+    )?;
+    command(
+        Command::new(llvm("ld.lld"))
+            .arg("-shared")
+            .arg(object)
             .arg("-o")
             .arg(&output),
     )?;
     Ok(fs::read(output)?)
 }
+
+/// tinygrad's HIP renderer declares its own vector types and builtins.
+pub fn compile_freestanding(arch: &str, src: &str) -> Result<Vec<u8>> {
+    if src.trim_start().starts_with(".text") || src.trim_start().starts_with(".amdgcn_target") {
+        return assemble_amdgpu(arch, src);
+    }
+    hipcc(arch, src, HipccOutput::Freestanding)
+}
 impl Renderer {
     pub fn compile(self, arch: &str, src: &str) -> Result<Vec<u8>> {
-        if !arch.starts_with("gfx")
-            || !arch
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || ":+-".contains(c))
-        {
-            return Err("invalid GPU architecture".into());
-        }
         match self {
-            Self::Hiprtc => compile_rtc(arch, src),
-            Self::Hipcc => {
-                let dir = tempfile::tempdir()?;
-                let input = dir.path().join("kernel.hip");
-                let output = dir.path().join("kernel.hsaco");
-                fs::write(&input, format!("#include <hip/hip_runtime.h>\n{src}"))?;
-                command(
-                    Command::new(root().join("bin/hipcc"))
-                        .args(["-O3", "-std=c++17", "--genco", "--no-gpu-bundle-output"])
-                        .arg(format!("--offload-arch={arch}"))
-                        .arg(input)
-                        .arg("-o")
-                        .arg(&output),
-                )?;
-                Ok(fs::read(output)?)
+            Self::Hiprtc => {
+                validate_arch(arch)?;
+                compile_rtc(arch, src)
             }
+            Self::Hipcc => hipcc(arch, src, HipccOutput::Code),
+            Self::Amdgcn => assemble_amdgpu(
+                arch,
+                &String::from_utf8(hipcc(arch, src, HipccOutput::Assembly)?)?,
+            ),
         }
     }
     pub fn compile_cached(self, arch: &str, src: &str) -> Result<Vec<u8>> {
@@ -141,7 +172,7 @@ impl Renderer {
                 }
                 format!("{a}.{b}")
             }
-            Self::Hipcc => String::from_utf8(command(
+            Self::Hipcc | Self::Amdgcn => String::from_utf8(command(
                 Command::new(root().join("bin/hipcc")).arg("--version"),
             )?)?,
         };
@@ -169,11 +200,7 @@ impl Renderer {
 pub fn disassemble(code: &[u8]) -> Result<String> {
     let tmp = tempfile::NamedTempFile::new()?;
     fs::write(tmp.path(), code)?;
-    let tool = ["lib/llvm/bin/llvm-objdump", "llvm/bin/llvm-objdump"]
-        .into_iter()
-        .map(|p| root().join(p))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| "llvm-objdump".into());
+    let tool = llvm("llvm-objdump");
     Ok(String::from_utf8(command(
         Command::new(tool).arg("-d").arg(tmp.path()),
     )?)?)
@@ -199,6 +226,16 @@ pub struct Kernel {
     function: Ptr,
 }
 impl Target {
+    pub fn emit_assembly(self, src: &str) -> Result<String> {
+        Ok(String::from_utf8(hipcc(
+            &self.runtime()?.arch,
+            src,
+            HipccOutput::Assembly,
+        )?)?)
+    }
+    pub fn assemble(self, src: &str) -> Result<Vec<u8>> {
+        assemble_amdgpu(&self.runtime()?.arch, src)
+    }
     pub fn compile_hip(self, src: &str) -> Result<Vec<u8>> {
         self.renderer.compile(&self.runtime()?.arch, src)
     }

@@ -123,7 +123,7 @@ impl Rule for LambOptions {
         for (power, beta) in powers.iter_mut().zip(self.betas) {
             *power *= beta;
         }
-        // A buffer keeps changing bias corrections out of the CUDA kernel cache key.
+        // A buffer keeps changing bias corrections out of the GPU kernel cache key.
         Tensor::from([1. - powers[0], 1. - powers[1]]).to(param.device())
     }
     fn delta(

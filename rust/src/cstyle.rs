@@ -1,4 +1,4 @@
-//! Shared CUDA and OpenCL C expression and reduction renderer.
+//! Shared CUDA, HIP and OpenCL C expression and reduction renderer.
 use crate::{
     DType, Tensor,
     dtype::Scalar,

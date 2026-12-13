@@ -1,4 +1,4 @@
-//! A local chat completions API. HTTP runs on a separate thread so CUDA
+//! A local chat completions API. HTTP runs on a separate thread so GPU execution
 //! and the cache stay with the thread that owns the transformer.
 use super::{model::Transformer, tokenizer::SimpleTokenizer};
 use crate::{Generator, Result};

@@ -117,7 +117,7 @@ fn compact_rounding_and_saturation() -> Result<()> {
 
 #[test]
 #[ignore = "runs all 289 scalar cast pairs against this checkout of tinygrad on the GPU"]
-fn live_cuda_cast_matrix() -> Result<()> {
+fn live_gpu_cast_matrix() -> Result<()> {
     let output = std::process::Command::new("python")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
         .args(["-m", "rust.tests.cuda_casts"])

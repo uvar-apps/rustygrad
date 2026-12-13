@@ -125,7 +125,7 @@ fn rocm_compilers_and_native_3d_launch() -> Result<()> {
         block_dim: (2, 2, 2),
         shared_mem_bytes: 32,
     };
-    for renderer in [Renderer::Hiprtc, Renderer::Hipcc] {
+    for renderer in [Renderer::Hiprtc, Renderer::Hipcc, Renderer::Amdgcn] {
         let t = Target {
             ordinal: 0,
             renderer,
@@ -277,7 +277,11 @@ fn compiler_controls_and_launch_search() -> Result<()> {
 fn compiler_cache_reuses_code_across_processes() -> Result<()> {
     use std::{env, process::Command};
     if env::var_os("RUSTYGRAD_TEST_CACHE").is_some() {
-        for renderer in [rocm::Renderer::Hiprtc, rocm::Renderer::Hipcc] {
+        for renderer in [
+            rocm::Renderer::Hiprtc,
+            rocm::Renderer::Hipcc,
+            rocm::Renderer::Amdgcn,
+        ] {
             let t = Target {
                 ordinal: 0,
                 renderer,
@@ -311,5 +315,33 @@ fn compiler_cache_reuses_code_across_processes() -> Result<()> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn tiled_transpose_and_sgemm() -> Result<()> {
+    let x = Tensor::arange(64 * 128).float().reshape([64, 128]);
+    let y = Tensor::arange(128 * 64).float().reshape([128, 64]);
+    let a = x.to(GPU).materialize()?;
+    let b = y.to(GPU).materialize()?;
+    assert_eq!((a.t() + 2.).to_bytes()?, (x.t() + 2.).to_bytes()?);
+    // Include several batches with both shared and per-batch weights.
+    for batched in [false, true] {
+        let x = x.reshape([2, 64, 64]);
+        let w = if batched {
+            y.reshape([2, 64, 64])
+        } else {
+            y.narrow(0, 0, 64)
+        };
+        let input = (&x * 0.0001).to(GPU).materialize()?;
+        let weight = (&w * 0.0001).to(GPU).materialize()?;
+        let out = input.matmul(&weight).to_vec()?;
+        let expected = (&x * 0.0001).matmul(&(&w * 0.0001)).to_vec()?;
+        assert_eq!(out.len(), expected.len());
+        for (v, e) in out.into_iter().zip(expected) {
+            assert!((v - e).abs() < 2e-5, "{v} vs {e}");
+        }
+    }
+    assert_eq!(b.t().to_vec()?, y.t().to_vec()?);
     Ok(())
 }
