@@ -42,6 +42,7 @@ api!(Hip,hip,"libamdhip64.so",
     hipGetErrorString(i32)->*const c_char;
     hipGetDeviceCount(*mut i32)->i32;
     hipSetDevice(i32)->i32;
+    hipCtxGetCurrent(*mut Ptr)->i32;
     hipGetDevicePropertiesR0600(Ptr,i32)->i32;
     hipMemGetInfo(*mut usize,*mut usize)->i32;
     hipRuntimeGetVersion(*mut i32)->i32;

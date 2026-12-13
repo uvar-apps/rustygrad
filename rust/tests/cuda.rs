@@ -59,7 +59,11 @@ fn tensor_core_float_accumulator() -> Result<()> {
 #[test]
 fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
     use rustygrad::{DType, profile};
-    for (m, n, k, half) in [(64, 128, 64, true), (65, 93, 19, false)] {
+    for (m, n, k, half) in [
+        (64, 128, 64, true),
+        (128, 128, 64, true),
+        (65, 93, 19, false),
+    ] {
         let input = |dims: &[usize], seed| {
             let x = matrix(dims, seed);
             if half { x } else { x.float() }
@@ -82,8 +86,20 @@ fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
                 ])
             })?;
             let (outputs, trace) = profile::capture(|| jit.run([&x, &w, &wt]))?;
-            for output in outputs {
-                assert_eq!(output.to_bytes()?, expected);
+            for (index, output) in outputs.iter().enumerate() {
+                if trace
+                    .events
+                    .get(index)
+                    .is_some_and(|e| e.name == "wmma_f32_16x16x16")
+                {
+                    // The RDNA3 instruction rounds partial sums within a fragment.
+                    for (v, bytes) in output.to_vec()?.iter().zip(expected.as_chunks::<4>().0) {
+                        let reference = f32::from_ne_bytes(*bytes);
+                        assert!((v - reference).abs() <= 2e-6, "{v} vs {reference}");
+                    }
+                } else {
+                    assert_eq!(output.to_bytes()?, expected);
+                }
             }
             if !half || std::env::var("TC").as_deref() != Ok("0") {
                 let label = if !half {
@@ -93,9 +109,29 @@ fn tiled_products_with_shared_and_batched_weights() -> Result<()> {
                 } else {
                     "rocblas_gemm"
                 };
+                let expected = [label, label];
+                #[cfg(all(feature = "rocm", not(feature = "cuda")))]
+                let expected = {
+                    let mut expected = expected;
+                    if half
+                        && rustygrad::rocm::Target::default()
+                            .info()?
+                            .arch
+                            .starts_with("gfx11")
+                        && std::env::var("ROCM_WMMA").as_deref() != Ok("0")
+                    {
+                        if m % 64 == 0 && n % 128 == 0 {
+                            expected[0] = "wmma_f32_16x16x16";
+                        }
+                        if m % 128 == 0 && n % 64 == 0 {
+                            expected[1] = "wmma_f32_16x16x16";
+                        }
+                    }
+                    expected
+                };
                 assert_eq!(
                     trace.events.iter().map(|e| e.name).collect::<Vec<_>>(),
-                    [label, label]
+                    expected
                 );
             }
         }

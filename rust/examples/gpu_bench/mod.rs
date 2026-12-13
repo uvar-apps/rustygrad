@@ -26,6 +26,17 @@ fn replay(
         out = run(i)?;
     }
     GPU.synchronize()?;
+    if std::env::var_os("BENCH_PROFILE").is_some() {
+        let (_, profile) = rustygrad::profile::capture(|| run(0))?;
+        for event in profile.events {
+            eprintln!(
+                "{} {} bytes {:.2} us",
+                event.name,
+                event.output_bytes,
+                event.duration.as_secs_f64() * 1e6
+            );
+        }
+    }
     let mut times = Vec::new();
     for sample in 0..samples {
         let start = Instant::now();

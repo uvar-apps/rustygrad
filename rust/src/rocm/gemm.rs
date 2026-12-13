@@ -60,6 +60,12 @@ pub(super) struct Gemm {
 const FP32: i32 = 151;
 impl Gemm {
     pub fn new(target: Target, layout: Layout, dtype: DType) -> Result<Self> {
+        if crate::gpu::option("DEBUG", 0) >= 3 {
+            eprintln!(
+                "rocBLAS {dtype:?} {}x{}x{} transposed {} shared {}",
+                layout.m, layout.n, layout.k, layout.transposed, layout.shared_rhs
+            );
+        }
         let ty = match dtype {
             DType::F16 => 150,
             DType::F32 => FP32,

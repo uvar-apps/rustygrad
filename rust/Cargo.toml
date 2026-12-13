@@ -63,3 +63,8 @@ required-features = ["cuda"]
 [[example]]
 name = "bench_rocm"
 required-features = ["rocm"]
+
+[[example]]
+name = "rocm_backend"
+crate-type = ["cdylib"]
+required-features = ["rocm"]

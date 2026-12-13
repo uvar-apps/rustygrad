@@ -11,7 +11,7 @@ use crate::gpu::option;
 use crate::{Result, Tensor};
 pub use buffer::RocmBuffer;
 use compiler::compile;
-pub use compiler::{Arg, Kernel, LaunchConfig, disassemble};
+pub use compiler::{Arg, Kernel, LaunchConfig, compile_freestanding, disassemble};
 pub(crate) use queue::Event;
 pub use queue::{Queue, Signal, Timestamp};
 pub use runtime::{DeviceInfo, Renderer, Target, device_count};
@@ -28,6 +28,51 @@ pub(crate) struct Program {
 
 impl Program {
     pub fn gemm(target: Target, layout: crate::mma::Layout, dtype: crate::DType) -> Result<Self> {
+        use crate::mma::Layout;
+        let Layout {
+            m,
+            n,
+            k,
+            batch,
+            shared_rhs,
+            transposed,
+        } = layout;
+        if dtype == crate::DType::F32
+            && !transposed
+            && m.is_multiple_of(64)
+            && n.is_multiple_of(64)
+            && k.is_multiple_of(16)
+            && crate::mma::fits_u32(batch, m, n, k)
+            && target.runtime()?.arch.starts_with("gfx11")
+            && option("ROCM_SGEMM", 1) != 0
+        {
+            let src = format!(
+                "constexpr unsigned M={m},N={n},K={k},SHARED_RHS={};\n{}",
+                shared_rhs as usize,
+                include_str!("rocm/sgemm.hip")
+            );
+            return Self::launch_1d(target, src, batch * m * n / 64, 64, layout.bytes()?);
+        }
+        // RDNA3 has a 32-lane WMMA instruction. Keep rocBLAS for tails,
+        // small products and other architectures.
+        let (tm, tn) = if transposed { (4, 2) } else { (2, 4) };
+        if dtype == crate::DType::F16
+            && target.runtime()?.arch.starts_with("gfx11")
+            && m.is_multiple_of(32 * tm)
+            && n.is_multiple_of(32 * tn)
+            && k.is_multiple_of(32)
+            && crate::mma::fits_u32(batch, m, n, k)
+            && option("ROCM_WMMA", 1) != 0
+        {
+            let src = format!(
+                "constexpr unsigned M={m},N={n},K={k},TRANSPOSED={},SHARED_RHS={},TM={tm},TN={tn},BK=32,PAD=8;\n{}",
+                transposed as usize,
+                shared_rhs as usize,
+                include_str!("rocm/wmma.hip")
+            );
+            let blocks = batch * m * n / (1024 * tm * tn);
+            return Self::custom(target, src, blocks * 128, layout.bytes()?);
+        }
         Ok(Self {
             target,
             launch: None,
@@ -36,7 +81,23 @@ impl Program {
             size: layout.bytes()?,
         })
     }
+    pub fn matrix_label(&self) -> &'static str {
+        if self.gemm.is_none() {
+            "wmma_f32_16x16x16"
+        } else {
+            "rocblas_gemm"
+        }
+    }
     pub fn custom(target: Target, src: String, threads: usize, size: usize) -> Result<Self> {
+        Self::launch_1d(target, src, threads, 128, size)
+    }
+    fn launch_1d(
+        target: Target,
+        src: String,
+        threads: usize,
+        block: u32,
+        size: usize,
+    ) -> Result<Self> {
         if size == 0 {
             return Ok(Self {
                 target,
@@ -50,8 +111,8 @@ impl Program {
             return Err("custom kernel needs a nonempty launch".into());
         }
         let cfg = LaunchConfig {
-            grid_dim: (u32::try_from(threads)?.div_ceil(128), 1, 1),
-            block_dim: (128, 1, 1),
+            grid_dim: (u32::try_from(threads)?.div_ceil(block), 1, 1),
+            block_dim: (block, 1, 1),
             shared_mem_bytes: 0,
         };
         Ok(Self {
@@ -66,6 +127,11 @@ impl Program {
     pub fn new(target: Target, kernel: &ScalarKernel, inputs: &[Tensor]) -> Result<Self> {
         if kernel.dynamic && kernel.size != 0 {
             return Self::dynamic(target, kernel, inputs);
+        }
+        if option("NOOPT", 0) == 0
+            && let Some(src) = crate::cstyle::tiled_transpose(kernel, inputs)
+        {
+            return Self::custom(target, src, kernel.size / 8, kernel.size * 4);
         }
         Self::fixed(target, kernel, inputs)
     }

@@ -3,14 +3,15 @@
 The original Python frontend, graph scheduler and command encoder use the Rust
 CUDA runtime's contexts, streams, allocator, compilers and function handles.
 """
-import ctypes as ct, functools, os, struct
+import ctypes as ct, functools, os
 from dataclasses import replace
 from pathlib import Path
-from tinygrad.device import Allocator, Buffer, BufferStorage, Compiled, Device, MMIOInterface, host_of, select_renderer
-from tinygrad.helpers import DEV, to_name
+from tinygrad.device import Device, select_renderer
+from tinygrad.helpers import DEV
 from tinygrad.renderer import Compiler, CompileError
 from tinygrad.runtime import ops_cuda
-from tinygrad.uop.ops import Ops, UOp, UPat, PatternMatcher
+from tinygrad.uop.ops import Ops
+from rust.gpu_backend import GPUDevice
 
 @functools.cache
 def _backend():
@@ -30,30 +31,6 @@ def _backend():
 
 def _check(status):
   if status: raise RuntimeError(_backend().rg_error().decode(errors="replace"))
-
-class _Token:
-  def __init__(self, address): self.address = address
-  def release(self):
-    address, self.address = self.address, None
-    if address: _check(_backend().rg_release(address))
-
-class CUDAAllocator(Allocator):
-  def _storage(self, size, host=False, register=None):
-    buf = (ct.c_size_t*3)()
-    _check(_backend().rg_allocate(self.dev.ordinal, size, host, register, buf))
-    return BufferStorage(buf[0], _Token(buf[2]), MMIOInterface(buf[1], size) if buf[1] else None)
-  def _alloc(self, size, options):
-    if options.external_ptr: return BufferStorage(options.external_ptr)
-    return self._storage(size, options.host or options.cpu_access)
-  def _map(self, buf):
-    if buf.device.split(":")[0] == "CUDA": return BufferStorage(buf._buf)
-    host = buf.get_storage().host
-    if host is None: raise RuntimeError("expected host-visible memory")
-    return self._storage(buf.nbytes, register=host.addr)
-  def _offset(self, buf, size, offset): return buf + offset
-  def _free(self, storage, options):
-    if isinstance(storage.meta, _Token): storage.meta.release()
-  def _unmap(self, storage): self._free(storage, None)
 
 class RustCompiler(Compiler):
   def __init__(self, arch, mode):
@@ -95,28 +72,11 @@ class PTXRenderer(ops_cuda.PTXRenderer):
     super().__init__(target)
     self.compiler = RustCompiler(target.arch, 2)
 
-class CUDADevice(Compiled):
+class CUDADevice(GPUDevice):
   launch_end = 0
   renderers = [CUDARenderer, PTXRenderer, NVCCRenderer]
   def __init__(self, device):
-    self.ordinal = int(device.split(":")[1]) if ":" in device else 0
-    slots = (ct.c_size_t*5)()
-    _check(_backend().rg_device(self.ordinal, slots))
-    self.context, self.streams, self._count = slots[0], slots[1:3], slots[4]
-    super().__init__(device, CUDAAllocator(self), None, arch=f"sm_{slots[3]}", props={"rustygrad": "1"})
-    handles = Buffer(host_of(), 24, initial_value=struct.pack("QQQ", *slots[:3]))
-    fn = _backend().rg_stamp
-    stamp = Buffer(host_of(), 8, opaque=BufferStorage(int.from_bytes(bytes(fn), "little"), fn))
-    Compiled.link_bufs |= {to_name(device, "handles"): handles, to_name(device, "stamp"): stamp}
-    Compiled.pm_link += PatternMatcher([(UPat(Ops.ALLOC, name="p").store(UPat(Ops.PROGRAM, name="prg")), lambda p, prg, d=self:
-      p.store(UOp(Ops.BINARY, arg=d.function(prg.src[3].arg, prg.src[0].arg.function_name))) if p.device == d.device else None)])
-  @functools.cache
-  def function(self, lib, name):
-    fn = ct.c_size_t()
-    _check(_backend().rg_function(self.ordinal, lib, name.encode(), ct.byref(fn)))
-    return bytes(fn)
-  def count(self): return self._count
-  def _wait_signal(self, sig, value, timeout=None): _check(_backend().rg_sync(self.ordinal))
+    super().__init__(device, _backend(), lambda value: f"sm_{value}")
 
 def install():
   if ops_cuda.CUDADevice is CUDADevice: return

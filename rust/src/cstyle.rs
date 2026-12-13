@@ -314,6 +314,77 @@ pub(crate) fn render_symbolic(
     let src = render_inner(k, parallel, inputs, CUDA, false, Some(&mut dims));
     (src, dims)
 }
+
+/// Fuse a pointwise expression with a full tiled transpose. Each group reads
+/// along the contiguous input dimension and turns the tile in local memory.
+#[cfg(feature = "rocm")]
+pub(crate) fn tiled_transpose(k: &Kernel, inputs: &[Tensor]) -> Option<String> {
+    if k.dynamic
+        || k.reduce.is_some()
+        || k.epilogue.is_some()
+        || k.dtype != DType::F32
+        || k.size == 0
+        || k.size > u32::MAX as usize
+        || !<usize as Index>::narrow(k)
+        || inputs.iter().any(|x| x.dtype() != DType::F32)
+        || k.code.iter().any(|&(dt, op)| {
+            !matches!(dt, DType::Bool | DType::F32)
+                || matches!(op, Instr::Binary(Binary::Threefry | Binary::Pow, ..))
+        })
+    {
+        return None;
+    }
+    let (rows, cols) = k.views.iter().find_map(|v| {
+        let [r, c] = v.axes.as_slice() else {
+            return None;
+        };
+        (v.parent == 0
+            && v.offset == 0
+            && r.stride == 1
+            && c.stride == r.extent
+            && c.divisor == 1
+            && r.divisor == c.extent
+            && r.extent * c.extent == k.size
+            && r.extent.is_multiple_of(32)
+            && c.extent.is_multiple_of(32)
+            && !r.reverse
+            && !c.reverse
+            && r.valid.is_none()
+            && c.valid.is_none())
+        .then_some((r.extent, c.extent))
+    })?;
+    let mut src = CUDA.to_owned();
+    src.push_str("KERNEL void run(float *out");
+    for i in 0..inputs.len() {
+        write!(src, ",const float *in{i}").unwrap();
+    }
+    writeln!(
+        src,
+        ") {{\n  using idx=unsigned;\n  constexpr idx ROWS={rows}, COLS={cols};"
+    )
+    .unwrap();
+    src.push_str(
+        r#"
+  const idx tx=LANE%32, ty=LANE/32, row=BLOCK/(COLS/32)*32, col=BLOCK%(COLS/32)*32;
+  LOCAL float tile[32][33];
+  #pragma unroll
+  for (idx y=ty; y<32; y+=4) {
+    const idx i0=(row+tx)*COLS+col+y;
+"#,
+    );
+    let value = emit_body(
+        &mut src,
+        k,
+        &mut Arguments {
+            params: None,
+            suffix: "U",
+        },
+        None,
+    );
+    writeln!(src, "    tile[y][tx]={value};\n  }}").unwrap();
+    src.push_str("  SYNC();\n  #pragma unroll\n  for (idx y=ty; y<32; y+=4) out[(row+y)*COLS+col+tx]=tile[tx][y];\n}\n");
+    Some(src)
+}
 struct Arguments<'a, D: Index> {
     params: Option<&'a mut Vec<D::Arg>>,
     suffix: &'static str,

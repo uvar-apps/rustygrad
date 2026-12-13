@@ -71,6 +71,38 @@ fn command(cmd: &mut Command) -> Result<Vec<u8>> {
     }
     Ok(out.stdout)
 }
+/// Compile the upstream HIP renderer's self-contained C++ preamble.
+/// It declares its own vector types and builtins, so omit the HIP headers.
+pub fn compile_freestanding(arch: &str, src: &str) -> Result<Vec<u8>> {
+    if !arch.starts_with("gfx")
+        || !arch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ":+-".contains(c))
+    {
+        return Err("invalid GPU architecture".into());
+    }
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("kernel.hip");
+    let output = dir.path().join("kernel.hsaco");
+    fs::write(&input, src)?;
+    command(
+        Command::new(root().join("bin/hipcc"))
+            .args([
+                "-O3",
+                "-std=c++17",
+                "--genco",
+                "--no-gpu-bundle-output",
+                "-nogpuinc",
+                "-mcumode",
+                "-D__HIPCC_RTC__",
+            ])
+            .arg(format!("--offload-arch={arch}"))
+            .arg(input)
+            .arg("-o")
+            .arg(&output),
+    )?;
+    Ok(fs::read(output)?)
+}
 impl Renderer {
     pub fn compile(self, arch: &str, src: &str) -> Result<Vec<u8>> {
         if !arch.starts_with("gfx")
@@ -89,7 +121,7 @@ impl Renderer {
                 fs::write(&input, format!("#include <hip/hip_runtime.h>\n{src}"))?;
                 command(
                     Command::new(root().join("bin/hipcc"))
-                        .args(["-O3", "-std=c++17", "--genco"])
+                        .args(["-O3", "-std=c++17", "--genco", "--no-gpu-bundle-output"])
                         .arg(format!("--offload-arch={arch}"))
                         .arg(input)
                         .arg("-o")
@@ -119,7 +151,7 @@ impl Renderer {
             let h = hip()?;
             h.check((h.hipRuntimeGetVersion)(&mut runtime))?;
         }
-        let id = format!("v1\0{self:?}\0{arch}\0{version}\0{runtime}\0{:?}", root());
+        let id = format!("v2\0{self:?}\0{arch}\0{version}\0{runtime}\0{:?}", root());
         let entry = Entry::new("rocm", &id, src);
         if let Some(code) = entry.as_ref().and_then(Entry::read) {
             return Ok(code);

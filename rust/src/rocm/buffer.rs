@@ -1,7 +1,51 @@
 //! Owned HIP memory. All device accesses and releases use the compute queue.
 use super::{Target, ffi::Ptr};
 use crate::{DType, Result, Tensor, engine::Buffer};
-use std::{any::Any, ptr::null_mut, rc::Rc};
+use std::{any::Any, cell::RefCell, ptr::null_mut, rc::Rc};
+
+// Returning short-lived buffers to the HIP allocator on every graph replay
+// adds a stream operation per free. Reissue equal-size buffers directly on
+// their original stream. A bounded per-thread cache retains no tensor aliases.
+struct Pool {
+    items: Vec<(Target, usize, Ptr)>,
+    bytes: usize,
+    limit: usize,
+}
+thread_local! {
+    static POOL:RefCell<Pool>=RefCell::new(Pool{
+        items:Vec::new(),bytes:0,limit:crate::gpu::option("ROCM_POOL_MB",128).saturating_mul(1<<20),
+    });
+}
+impl Pool {
+    fn take(&mut self, target: Target, bytes: usize) -> Option<Ptr> {
+        let i = self
+            .items
+            .iter()
+            .rposition(|&(t, n, _)| t.ordinal == target.ordinal && n == bytes)?;
+        self.bytes -= bytes;
+        Some(self.items.swap_remove(i).2)
+    }
+    fn put(&mut self, t: Target, n: usize, p: Ptr) -> bool {
+        if n > self.limit - self.bytes || self.items.len() >= 256 {
+            return false;
+        }
+        self.items.push((t, n, p));
+        self.bytes += n;
+        true
+    }
+}
+impl Drop for Pool {
+    fn drop(&mut self) {
+        for &(t, _, p) in &self.items {
+            if let Ok(rt) = t.runtime() {
+                // SAFETY: only uniquely released device allocations are cached.
+                unsafe {
+                    (rt.h.hipFreeAsync)(p, rt.compute);
+                }
+            }
+        }
+    }
+}
 
 enum Kind {
     Device,
@@ -11,6 +55,7 @@ enum Kind {
 }
 struct Storage {
     base: Ptr,
+    capacity: usize,
     target: Target,
     kind: Kind,
     _owner: Option<Rc<dyn Any>>,
@@ -25,7 +70,11 @@ impl Drop for Storage {
         // storage is stream ordered, mapped or borrowed storage must wait.
         unsafe {
             if matches!(self.kind, Kind::Device) {
-                if !self.base.is_null() {
+                if !self.base.is_null()
+                    && !POOL
+                        .try_with(|p| p.borrow_mut().put(self.target, self.capacity, self.base))
+                        .unwrap_or(false)
+                {
                     (h.hipFreeAsync)(self.base, rt.compute);
                 }
                 return;
@@ -56,6 +105,7 @@ impl RocmBuffer {
             len,
             storage: Rc::new(Storage {
                 base: ptr,
+                capacity: len,
                 target,
                 kind,
                 _owner: owner,
@@ -65,6 +115,9 @@ impl RocmBuffer {
     pub(super) fn uninit(target: Target, len: usize) -> Result<Self> {
         let rt = target.runtime()?;
         let mut p = null_mut();
+        if let Some(ptr) = POOL.with_borrow_mut(|p| p.take(target, len)) {
+            return Ok(Self::wrap(target, ptr, len, Kind::Device, None));
+        }
         if len != 0 {
             // SAFETY: the returned allocation stays private until initialized.
             unsafe {

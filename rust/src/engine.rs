@@ -433,16 +433,7 @@ impl Plan {
                 if mma.inputs[0].dtype() == DType::F32 {
                     "matmul_f32"
                 } else {
-                    {
-                        #[cfg(feature = "rocm")]
-                        if mma.inputs[0].device().is_rocm() {
-                            "rocblas_gemm"
-                        } else {
-                            "mma_m16n8k8"
-                        }
-                        #[cfg(not(feature = "rocm"))]
-                        "mma_m16n8k8"
-                    }
+                    "mma_m16n8k8"
                 },
                 mma.inputs[0].device(),
             ),
@@ -572,6 +563,11 @@ impl Plan {
                     }),
                 }
             }
+        };
+        #[cfg(feature = "rocm")]
+        let label = match &executable {
+            Executable::Rocm(p) if label == "mma_m16n8k8" => p.matrix_label(),
+            _ => label,
         };
         Ok(Program {
             executable,

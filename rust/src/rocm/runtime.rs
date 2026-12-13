@@ -53,6 +53,16 @@ impl Target {
             .as_ref()
             .map_err(|e| e.clone().into())
     }
+    /// Borrow HIP's current context for external queue submission.
+    pub fn context_handle(self) -> Result<Ptr> {
+        let h = self.runtime()?.h;
+        let mut context = null_mut();
+        // SAFETY: runtime selected this device and initialized its streams.
+        unsafe {
+            h.check((h.hipCtxGetCurrent)(&mut context))?;
+        }
+        Ok(context)
+    }
     pub fn info(self) -> Result<DeviceInfo> {
         let r = self.runtime()?;
         let (mut free, mut total) = (0, 0);

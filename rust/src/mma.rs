@@ -220,7 +220,7 @@ impl Mma {
 
 // Vectorized kernels use 32-bit element offsets. Each matrix and
 // the grid must fit independently, even for a broadcast batch.
-fn fits_u32(batch: usize, m: usize, n: usize, k: usize) -> bool {
+pub(crate) fn fits_u32(batch: usize, m: usize, n: usize, k: usize) -> bool {
     [batch * m * k, batch * n * k, batch * m * n]
         .into_iter()
         .all(|x| u32::try_from(x).is_ok())
