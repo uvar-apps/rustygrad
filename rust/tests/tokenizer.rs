@@ -5,14 +5,15 @@ use std::{fs, process::Command};
 #[test]
 fn vocab_files_and_partial_utf8() -> Result<()> {
     let kv = serde_json::from_value(json!({
-        "tokenizer.ggml.tokens":["a","b","ab","<|im_end|>","<s>","!"],
-        "tokenizer.ggml.token_type":[1,1,1,3,2,4],
+        "tokenizer.ggml.tokens":["a","b","ab","<|im_end|>","<s>","!","<","s",">"],
+        "tokenizer.ggml.token_type":[1,1,1,3,2,4,1,1,1],
         "tokenizer.ggml.pre":"llama3","tokenizer.ggml.bos_token_id":4,
         "tokenizer.ggml.eos_token_id":5,"tokenizer.ggml.add_bos_token":false,
         "tokenizer.chat_template":"gguf"
     }))?;
     let tok = SimpleTokenizer::from_gguf_kv(&kv)?;
     assert_eq!(tok.encode("<s>aba<|im_end|>!")?, [4, 2, 0, 3, 5]);
+    assert_eq!(tok.encode_ordinary("<s>aba")?, [6, 7, 8, 2, 0]);
     assert_eq!(tok.bos_id, Some(4));
     assert!(tok.is_end(3) && tok.is_end(5) && !tok.is_end(4) && !tok.add_bos);
     assert_eq!(tok.chat_template.as_deref(), Some("gguf"));
