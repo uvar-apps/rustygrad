@@ -7,15 +7,16 @@ Run commands from the repository root. The default CPU backend interprets tensor
 | Feature | What it enables | Host requirements |
 | --- | --- | --- |
 | `cuda` | [Indexed CUDA devices, NVRTC, NVCC and PTX](CUDA.md) | CUDA toolkit with `nvcc` on PATH, NVRTC, NVIDIA driver |
+| `rocm` | [AMD HIP runtime, HIPRTC, hipcc and AMDGCN assembly](ROCM.md) | Linux with HIP, HIPRTC and rocBLAS. hipcc and ROCm LLVM for offline compilation and assembly |
 | `opencl` | OpenCL C compilation and execution on the first GPU | OpenCL loader and GPU driver with fp64 support for compact float conversion |
 | `webgpu` | WGSL compute shaders on the high-performance Vulkan adapter | A hardware Vulkan driver. The complete WebGPU tests require native wgpu extensions for 64-bit integers and doubles. |
 | `clang` | Parallel native CPU kernels when `RUSTYGRAD_CPU=clang` | Clang on PATH and a host that supports shared libraries |
 | `serve` | Local chat service, template rendering, tool call parsing and streaming | A trusted local checkpoint |
 | `hevc` | Annex B video decoding to NV12 with FFmpeg | FFmpeg development libraries, pkg-config and libclang. CUDA decoding also needs CUVID support in FFmpeg and the NVIDIA driver |
 
-## Capture a CUDA graph with variable dimensions
+## Capture a GPU graph with variable dimensions
 
-Use [DynamicJit](SYMBOLIC.md) to compile a fixed expression once and change input sizes, offsets and scalar parameters at replay. The guide includes a differentiable example and a comparison with Python tinygrad’s compiler. Use `SymbolicJit` when the capture closure needs concrete sizes or CUDA writes.
+Use [DynamicJit](SYMBOLIC.md) to compile a fixed expression once and change input sizes, offsets and scalar parameters at replay. The guide includes a differentiable example and a comparison with Python tinygrad’s compiler. Use `SymbolicJit` when the capture closure needs concrete sizes or GPU writes.
 
 ## Start with XOR
 
@@ -24,16 +25,17 @@ Use a current stable Rust toolchain with the 2024 edition. These commands train 
 ```sh
 cargo run --release --example xor
 DEV=CUDA cargo run --release --features cuda --example xor
+DEV=ROCM cargo run --release --features rocm --example xor
 DEV=CL cargo run --release --features opencl --example xor
 DEV=WEBGPU cargo run --release --features webgpu --example xor
 RUSTYGRAD_CPU=clang cargo run --release --features clang --example xor
 ```
 
-`DEV=PYTHON` runs the Rust instruction interpreter with 32 lanes. `DEV=PYTHON::sm_75` also emulates the register layout of aligned Turing tensor products. Both run on the host and work without a Python installation. Select `DEV=CUDA` to run on the GPU.
+`DEV=PYTHON` runs the Rust instruction interpreter with 32 lanes. `DEV=PYTHON::sm_75` also emulates the register layout of aligned Turing tensor products. Both run on the host and work without a Python installation. Select `DEV=CUDA` for NVIDIA or `DEV=ROCM` for AMD. The [ROCm guide](ROCM.md) covers AMD compiler selection, WMMA and FP32 tiling, HIP queues, upstream testing and the [Strix Halo benchmarks](ROCM.md#benchmark-results).
 
 Use `DEV=CUDA:0` to select an ordinal, `DEV=CUDA:PTX` for direct PTX lowering or `DEV=CUDA:NVCC` for NVCC. The [CUDA guide](CUDA.md) covers launch tuning, the persistent compiler cache, external storage, synchronization, the optional Python runtime adapter and the limits of testing on one GPU.
 
-Set `DEBUG=4` to print CUDA C, PTX or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
+Set `DEBUG=4` to print CUDA C, HIP C++, PTX or WGSL when a kernel is compiled. The compiler queries the device compute capability. On the RTX 2070 Max-Q it targets `compute_75`. Use `webgpu::adapter_name()` to identify the WebGPU device. An explicit CUDA request fails if the backend is unavailable.
 
 On SM 7.5 or newer, CUDA recognizes aligned half-precision matrix products and emits [16 by 8 by 8 Tensor Core operations](src/cuda/mma.cu) with float32 accumulation. The row count must be divisible by 16 and the column and contraction lengths by 8. Use `x.matmul_dtype(&w, DType::F32)` to keep the result in float32. The default returns the promoted input type. Set `TC=0` before compilation to disable half-precision Tensor Core selection. The two paths can round products differently.
 
@@ -43,10 +45,11 @@ Run the [paired benchmark](bench.py) at the repository root with NumPy installed
 
 ```sh
 DEV=CUDA python -m rust.bench --check-speed
+DEV=KFD+AMD python -m rust.bench --samples 31 --repeats 25 --check-speed
 DEV=CUDA python -m rust.bench --repeats 1 half1024 classifier weight_grad
 ```
 
-The [JIT optimizer](src/jit/opt.rs) shares pure subexpressions and simplifies chains of views before scheduling. CUDA can tile [half](src/cuda/tiled_mma.cu) and [float](src/cuda/tiled_float.cu) matrix products, split large reductions, and select [specialized convolution and softmax kernels](src/cuda/fusion.rs). The Rust scheduler selects specialized CUDA C kernels and general CUDA C or PTX programs. Set `BEAM=2` to time candidate scalar launches and reuse the winner during replay. Python is only needed for the reference side of the comparison.
+The [JIT optimizer](src/jit/opt.rs) shares pure subexpressions and simplifies chains of views before scheduling. CUDA can tile [half](src/cuda/tiled_mma.cu) and [float](src/cuda/tiled_float.cu) matrix products, split large reductions, and select [specialized convolution and softmax kernels](src/gpu/fusion.rs). The Rust scheduler selects specialized CUDA C kernels and general CUDA C or PTX programs. Set `BEAM=2` to time candidate scalar launches and reuse the winner during replay. Python is only needed for the reference side of the comparison.
 
 ## Profile a compiled graph
 
@@ -154,11 +157,12 @@ The [live ONNX tests](tests/onnx.rs) generate local fixtures and use Python ONNX
 
 ## Verify
 
-The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies, PyTorch, `onnx` and `onnxruntime` before running the live comparisons. The all-features command also requires CUDA, OpenCL and Vulkan, FFmpeg with libx265 and the development tools listed above.
+The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies, PyTorch, `onnx` and `onnxruntime` before running the live comparisons. The all-features command also requires CUDA, ROCm, OpenCL and Vulkan, FFmpeg with libx265 and the development tools listed above.
 
 ```sh
 cargo test -- --test-threads=12
 cargo test --features cuda -- --test-threads=12
+DEV=CPU cargo test --features rocm,serve -- --include-ignored --test-threads=1
 cargo test --all-features -- --include-ignored --test-threads=12
 RUSTYGRAD_CPU=clang cargo test --features clang -- --include-ignored --test-threads=12
 cargo fmt --all --check
@@ -166,4 +170,4 @@ cargo clippy --all-targets --all-features -- -D warnings
 python -m rust.inventory
 ```
 
-The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/reference.py) on the corresponding device for CPU, PYTHON, CUDA and OpenCL. The WebGPU test uses Python CPU as its reference. They compare shapes, seeded values, forward outputs, gradients and optimizer updates. For CPU comparisons alone use `cargo test --test parity -- --ignored --test-threads=12`. [GGUF tests](tests/gguf.rs) compare all 22 quantization formats against the Python CPU implementation. The IQ lookup data is checked in. Regenerate it with `python -m rust.ggml_tables` if the upstream constants change.
+The [reference tests](tests/parity.rs) invoke the [Python checkout](tests/reference.py) on the corresponding device for CPU, PYTHON, CUDA, ROCm via KFD+AMD and OpenCL. The WebGPU test uses Python CPU as its reference. They compare shapes, seeded values, forward outputs, gradients and optimizer updates. For CPU comparisons alone use `cargo test --test parity -- --ignored --test-threads=12`. [GGUF tests](tests/gguf.rs) compare all 22 quantization formats against the Python CPU implementation. The IQ lookup data is checked in. Regenerate it with `python -m rust.ggml_tables` if the upstream constants change.

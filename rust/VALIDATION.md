@@ -2,6 +2,34 @@
 
 The [CUDA guide](CUDA.md) describes the current device, memory and compiler tests. It reports runs of upstream Python tests through the Rust CUDA adapter separately from native Rust tests. The [paired benchmarks](PERFORMANCE.md) check warm replay against Python.
 
+## ROCm on 13 December 2026
+
+The [ROCm guide](ROCM.md) includes reproduction commands, compiler controls, and [48 paired measurements](ROCM.md#benchmark-results). Validation used a single Radeon 8060S (`gfx1151`) on an AMD Ryzen AI Max+ 395 with 128 GB shared memory. The Rust backend ran through HIP on the installed ROCm stack. The Python comparisons used the tinygrad checkout in this repository. Multi-node execution is excluded.
+
+| Check | Outcome |
+| --- | --- |
+| Native `rocm,serve` Rust suite at `4ceb16683` | 126 passed including live comparisons and doctests, zero failures, zero ignored. This includes the [shared matrix tests](tests/cuda.rs) and [ROCm runtime tests](tests/rocm_runtime.rs). |
+| Symbolic execution | All 11 cases passed in the standard build and with `NOOPT=1 NO_MEMORY_PLANNER=1`. After warming, the 10 Rust-only cases passed in a fresh process with `ASSERT_COMPILE=1`. The Python reference used `KFD+AMD`. |
+| Runtime and compiler | All 289 scalar source and destination pairs on 16 finite inputs matched the Python GPU reference byte for byte. Native tests covered HIPRTC, hipcc, assembly, 3D launches, dynamic shared memory, cache reuse, streams, signals, mapped memory, aliases, replay, launch search and matrix gradients. |
+| Adapter group one | 925 passed, 76 passing subtests, 78 skipped and eight expected failures across 14 upstream runtime files. |
+| Adapter group two | 409 passed, 62 passing subtests, 16 skipped and ten expected failures across 22 upstream runtime files. |
+| Regression checks | The CUDA feature suite on the RTX 2070 Max-Q passed 125 tests including live comparisons. CUDA adapter tests for buffers, assignment, gradients and custom kernels passed 226 tests with 13 passing subtests, 16 skips and eight expected failures. The default CPU tests, all-feature Clippy, formatting, Ruff and mypy passed. |
+
+The two adapter groups used `DEV=HIP`, PyTorch 2.9.1+cpu for reference comparisons and 12 pytest workers. They test Python tinygrad over Rust runtime services. Their pass counts exclude skipped and expected-failure cases. The native Rust API remains subject to the [compatibility limits](COMPATIBILITY.md).
+
+### GGUF generation and local serving
+
+The following checks used greedy decoding and the same GGUF bytes for Python and Rust. Checkpoint files stay outside Git. The generated IDs matched in order.
+
+| Checkpoint | Prompt | Generated token IDs |
+| --- | --- | --- |
+| stories15M Q8_0 | `Once upon a time` | `29892 727 471 263 2217 7826 4257 365 2354 29889 2296 18012` |
+| Qwen3-0.6B Q8_0 | `The capital of France is` | `12095 13 576 6722 315 9625 374 1083 279 6722` |
+
+The legacy stories15M file omits `llama.attention.head_count_kv` and `tokenizer.ggml.pre`. For the Python generation check, the reference harness defaulted the KV head count to the attention head count and looked up the four prompt pieces in the checkpoint vocabulary, prefixed with BOS. The input IDs were `1 9038 2501 263 931`. This comparison verifies model generation with that prompt. Python's current tokenizer loader cannot open the original metadata directly. The Rust loader read it unchanged. Qwen used both loaders as supplied.
+
+The local Rust chat service ran Qwen on ROCm. The streamed and ordinary responses produced the same generated text through the 10-token limit. The repeated request reused 13 of 14 prompt tokens. These were correctness checks. No token throughput claim follows from the tensor benchmarks.
+
 ## Native symbolic execution on 12 December 2026
 
 The [symbolic compiler comparison](SYMBOLIC.md) covers the Rust implementation through `cd1debf81` on the RTX 2070 Max-Q. The all-features Rust run passed 136 tests across the crate, with zero failures and zero ignored. The [symbolic suite](tests/symbolic.rs) passed all 11 tests both with the default settings and with `NOOPT=1 NO_MEMORY_PLANNER=1`. In a fresh process the ten tests independent of Python passed with `ASSERT_COMPILE=1` after warming the cache. The [Python reference](tests/symbolic_reference.py) supplied 442 FP32 values from the checkout's native CUDA compiler for attention, mean, variance, argmax and convolution. Rust matched them within 1e-5 times the larger of 1 and the absolute reference value.

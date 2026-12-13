@@ -1,13 +1,14 @@
-# Rust and CUDA benchmarks
+# Rust GPU benchmarks
 
-The `rust/` crate provides a native Rust tensor API, compiler and CUDA runtime. The port is in progress. This page covers single-device CUDA on the Rust branch.
+The `rust/` crate provides a native Rust tensor API, compiler and GPU runtimes. This page covers single-device CUDA and ROCm.
 
 ## Run the port
 
-From the repository root, with Rust and CUDA installed, run the XOR training example.
+Run the XOR training example from the repository root with the command for your GPU.
 
 ```sh
 DEV=CUDA cargo run --release --features cuda --example xor
+DEV=ROCM cargo run --release --features rocm --example xor
 ```
 
 ## Capture a variable-width graph
@@ -29,14 +30,26 @@ The fixed-shape cases use `TinyJit` in both languages. The symbolic case compare
 
 --8<-- "rust/PERFORMANCE.md:cuda-results"
 
+## Reproduce the ROCm benchmarks
+
+Use a working ROCm installation with HIPRTC and rocBLAS. Python uses the KFD interface to the AMD device or its HIP backend. Rust uses HIP in both runs. Repeat with `--repeats 1` to measure a synchronization after every call.
+
+```sh
+DEV=KFD+AMD python -m rust.bench --samples 31 --repeats 25 --check-speed
+DEV=HIP python -m rust.bench --samples 31 --repeats 25 --check-speed
+```
+
+--8<-- "rust/ROCM.md:rocm-results"
+
 ## Validation and limits
 
 The native tests include comparisons with Python for attention, statistics, argmax and convolution. Run the symbolic suite with the reference Python environment active.
 
 ```sh
 cargo test --features cuda --test symbolic -- --include-ignored --test-threads=12
+cargo test --features rocm --test symbolic -- --include-ignored --test-threads=1
 ```
 
-The timing comparison covers the listed workloads on one GPU. Compiler differences remain in symbolic simplification, kernel formation and schedule search. Dynamic capture supports a subset of tensor operations and excludes custom kernels, mutations, dropout and attention masks.
+The timing comparison covers the listed workloads on one GPU per platform. Compiler differences remain in symbolic simplification, kernel formation and schedule search. Dynamic capture supports a subset of tensor operations and excludes custom kernels, mutations, dropout and attention masks.
 
-The checkout includes the full compiler comparison in `rust/SYMBOLIC.md`, the earlier compiler benchmarks in `rust/PERFORMANCE.md`, sanitizer and test results in `rust/VALIDATION.md` and feature limits in `rust/COMPATIBILITY.md`.
+The checkout includes the full compiler comparison in `rust/SYMBOLIC.md`, the ROCm configuration and validation commands in `rust/ROCM.md`, earlier CUDA measurements in `rust/PERFORMANCE.md`, sanitizer and test results in `rust/VALIDATION.md` and feature limits in `rust/COMPATIBILITY.md`.

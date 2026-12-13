@@ -1,5 +1,7 @@
 # CUDA performance against Python tinygrad
 
+See [ROCm benchmarks on gfx1151](ROCM.md#benchmark-results) for the same twelve cases against the Python KFD+AMD and HIP backends.
+
 On 12 December 2026 the optimized Rust build had lower median warm replay time on all 12 workloads below. The measured speedups were 2.01× to 37.25× with ten replays per sample and 2.97× to 22.96× with one synchronized replay per sample. These comparisons cover CUDA dispatch and execution for the listed shapes on one laptop. They leave cold compilation, transfers, full training throughput, other devices and other shapes unmeasured.
 
 ## Reproduce
@@ -88,7 +90,7 @@ The [JIT pass](src/jit/opt.rs) shares pure subexpressions across outputs and sim
 
 [Matrix lowering](src/mma.rs) recognizes broadcast contractions and reordered 2D gradient axes. The [tiled half kernel](src/cuda/tiled_mma.cu) uses four warps, shared memory, vector loads and 16 × 8 × 8 Tensor Core instructions for compatible 64 × 64 tiles and K divisible by 32. Smaller aligned products retain the original warp schedule. The [FP32 kernel](src/cuda/tiled_float.cu) handles partial tiles using masked loads and stores.
 
-[Window views](src/conv.rs) map stride and dilation directly onto input offsets. The [CUDA matcher](src/cuda/fusion.rs) selects a channel-tiled kernel for recognized FP32 grouped convolutions with at most 25 spatial taps. It also fuses stable FP32 last-axis softmax for rows of 128 to 4096 elements in rank-two or higher tensors. Other layouts can use the general renderer. These rules do not implement the full schedule search or all of the [upstream features](COMPATIBILITY.md).
+[Window views](src/conv.rs) map stride and dilation directly onto input offsets. The [GPU matcher](src/gpu/fusion.rs) selects a channel-tiled kernel for recognized FP32 grouped convolutions with at most 25 spatial taps. It also fuses stable FP32 last-axis softmax for rows of 128 to 4096 elements in rank-two or higher tensors. Other layouts can use the general renderer. These rules do not implement the full schedule search or all of the [upstream features](COMPATIBILITY.md).
 
 ## Validation
 
