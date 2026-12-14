@@ -2,8 +2,10 @@ use super::SimpleTokenizer;
 use crate::Result;
 use minijinja::{Environment, Error, ErrorKind, context, value::Kwargs};
 use regex::Regex;
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{Value, ser::Formatter};
 use std::fmt::Write;
+use std::io;
 
 /// The tokenizer owns the model template and the strings for special IDs.
 pub struct ChatTemplate {
@@ -51,6 +53,46 @@ fn invalid(message: String) -> Error {
     Error::new(ErrorKind::InvalidOperation, message)
 }
 
+// Hugging Face's chat-template tojson uses Python json.dumps separators.
+struct ChatJson;
+impl Formatter for ChatJson {
+    fn begin_array_value<W: ?Sized + io::Write>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        if !first {
+            w.write_all(b", ")?;
+        }
+        Ok(())
+    }
+    fn begin_object_key<W: ?Sized + io::Write>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.begin_array_value(w, first)
+    }
+    fn begin_object_value<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> {
+        w.write_all(b": ")
+    }
+}
+
+fn tojson(value: minijinja::Value, args: Kwargs) -> std::result::Result<String, Error> {
+    let indent: Option<usize> = args.get("indent")?;
+    let mut bytes = Vec::new();
+    if indent.is_some() {
+        // Keep the existing pretty-print behavior for indented templates.
+        return serde_json::to_string_pretty(&value).map_err(|e| invalid(e.to_string()));
+    }
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes, ChatJson,
+        ))
+        .map_err(|e| invalid(e.to_string()))?;
+    String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))
+}
+
 impl ChatTemplate {
     pub fn new(tok: &SimpleTokenizer, fallback: bool) -> Result<Self> {
         let eos = tok.decode(&[tok.eos_id])?;
@@ -77,15 +119,7 @@ impl ChatTemplate {
                     .map_err(|e| invalid(e.to_string()))?;
                 Ok::<_, Error>(s)
             });
-            env.add_filter("tojson", |v: minijinja::Value, args: Kwargs| {
-                let indent: Option<usize> = args.get("indent")?;
-                let result = if indent.is_some() {
-                    serde_json::to_string_pretty(&v)
-                } else {
-                    serde_json::to_string(&v)
-                };
-                result.map_err(|e| invalid(e.to_string()))
-            });
+            env.add_filter("tojson", tojson);
             let start = Regex::new(r"(\{%-?\s*)generation\b")?.replace_all(src, "${1}if true");
             let src = Regex::new(r"(\{%-?\s*)endgeneration\b")?.replace_all(&start, "${1}endif");
             env.add_template_owned("chat", src.into_owned())?;
