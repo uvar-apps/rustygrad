@@ -48,6 +48,14 @@ fn templates_and_messages() -> Result<()> {
         ChatTemplate::new(&tok, false)?.render(&messages, Some(&json!(["<>&"])), true, false)?,
         "7 [\"<>&\"]"
     );
+    tok.chat_template = Some("{{ tools | tojson }}".into());
+    let tools: Value = serde_json::from_str(
+        r#"[{"type":"function","function":{"name":"f","args":["é","x, y"]}}]"#,
+    )?;
+    assert_eq!(
+        ChatTemplate::new(&tok, false)?.render(&messages, Some(&tools), true, false)?,
+        r#"[{"type": "function", "function": {"name": "f", "args": ["é", "x, y"]}}]"#
+    );
     tok.chat_template = Some("{{ raise_exception('wrong role') }}".into());
     assert!(
         ChatTemplate::new(&tok, false)?

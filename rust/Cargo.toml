@@ -20,7 +20,7 @@ features = ["cuda", "cudarc/cuda-13000", "rocm", "clang", "opencl", "webgpu", "s
 targets = ["x86_64-unknown-linux-gnu"]
 
 [features]
-serve = ["dep:axum", "dep:chrono", "dep:minijinja", "dep:minijinja-contrib", "dep:tokio", "dep:tokio-stream"]
+serve = ["dep:serde", "serde_json/preserve_order", "dep:axum", "dep:chrono", "dep:minijinja", "dep:minijinja-contrib", "dep:tokio", "dep:tokio-stream"]
 cuda = ["dep:cudarc"]
 rocm = ["dep:libloading"]
 opencl = ["dep:opencl3"]
@@ -31,7 +31,7 @@ webgpu = ["dep:wgpu", "dep:pollster"]
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
-minijinja = { version = "2", features = ["json", "loop_controls", "fuel"], optional = true }
+minijinja = { version = "2", features = ["json", "loop_controls", "fuel", "preserve_order"], optional = true }
 minijinja-contrib = { version = "2", features = ["pycompat"], optional = true }
 tokio = { version = "1", features = ["rt", "net", "sync"], optional = true }
 tokio-stream = { version = "0.1", optional = true }
@@ -51,6 +51,7 @@ pollster = { version = "1.0.3", optional = true }
 prost = "0.14.6"
 rayon = { version = "1.11", optional = true }
 regex = "1.13.2"
+serde = { version = "1", optional = true }
 serde_json = "1.0.157"
 tar = "0.4.46"
 tempfile = "3.27.0"
