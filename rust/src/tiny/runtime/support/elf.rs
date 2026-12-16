@@ -63,7 +63,11 @@ struct Class {
 
 impl Class {
     fn word(self, b: &[u8], o32: usize, o64: usize) -> u64 {
-        if self.is64 { u64_at(b, o64) } else { u32_at(b, o32) as u64 }
+        if self.is64 {
+            u64_at(b, o64)
+        } else {
+            u32_at(b, o32) as u64
+        }
     }
     fn shdr(self, b: &[u8]) -> Shdr {
         if self.is64 {
@@ -99,13 +103,21 @@ impl Class {
     }
     /// `Elf*_Sym`: (st_name, st_shndx, st_value)
     fn sym(self, b: &[u8]) -> (u32, u16, u64) {
-        if self.is64 { (u32_at(b, 0), u16_at(b, 6), u64_at(b, 8)) } else { (u32_at(b, 0), u16_at(b, 14), u32_at(b, 4) as u64) }
+        if self.is64 {
+            (u32_at(b, 0), u16_at(b, 6), u64_at(b, 8))
+        } else {
+            (u32_at(b, 0), u16_at(b, 14), u32_at(b, 4) as u64)
+        }
     }
     /// `Elf*_Rel` or `Elf*_Rela`: (r_offset, symbol index, type, addend)
     fn rel(self, b: &[u8], rela: bool) -> (u64, usize, u32, i64) {
         let off = self.word(b, 0, 0);
         let info = self.word(b, 4, 8);
-        let (sym, typ) = if self.is64 { ((info >> 32) as usize, (info & 0xffff_ffff) as u32) } else { ((info >> 8) as usize, (info & 0xff) as u32) };
+        let (sym, typ) = if self.is64 {
+            ((info >> 32) as usize, (info & 0xffff_ffff) as u32)
+        } else {
+            ((info >> 8) as usize, (info & 0xff) as u32)
+        };
         let addend = if !rela {
             0
         } else if self.is64 {
@@ -118,13 +130,20 @@ impl Class {
 }
 
 fn strtab(blob: &[u8], idx: usize) -> String {
-    let end = blob[idx..].iter().position(|&c| c == 0).map(|p| idx + p).unwrap_or(blob.len());
+    let end = blob[idx..]
+        .iter()
+        .position(|&c| c == 0)
+        .map(|p| idx + p)
+        .unwrap_or(blob.len());
     String::from_utf8(blob[idx..end].to_vec()).unwrap()
 }
 
+/// `link_syms`: the address of a symbol the caller provides (another program's code), or `None`.
+pub type LinkSyms<'a> = Option<&'a dyn Fn(&str) -> Option<u64>>;
+
 /// `link_sym(sym, libs, link_syms)`: an external symbol's address, from `link_syms` (a nonzero entry) or the
 /// libraries, else tinygrad's RuntimeError.
-pub fn link_sym(sym: &str, libs: &[&libloading::Library], link_syms: Option<&dyn Fn(&str) -> Option<u64>>) -> u64 {
+pub fn link_sym(sym: &str, libs: &[&libloading::Library], link_syms: LinkSyms<'_>) -> u64 {
     if let Some(addr) = link_syms.and_then(|f| f(sym)).filter(|&a| a != 0) {
         return addr;
     }
@@ -146,20 +165,33 @@ pub fn elf_loader(
     blob: &[u8],
     force_section_align: u64,
     link_libs: &[&libloading::Library],
-    link_syms: Option<&dyn Fn(&str) -> Option<u64>>,
+    link_syms: LinkSyms<'_>,
 ) -> (Vec<u8>, Vec<ElfSection>, Vec<Reloc>) {
-    assert!(&blob[..4] == b"\x7fELF", "blob is not an ELF, missing magic bytes");
+    assert!(
+        &blob[..4] == b"\x7fELF",
+        "blob is not an ELF, missing magic bytes"
+    );
     let c = match blob[4] {
         1 => Class { is64: false },
         2 => Class { is64: true },
         x => panic!("KeyError: {x}"),
     };
     let (e_shoff, e_shnum, e_shstrndx) = if c.is64 {
-        (u64_at(blob, 40) as usize, u16_at(blob, 60) as usize, u16_at(blob, 62) as usize)
+        (
+            u64_at(blob, 40) as usize,
+            u16_at(blob, 60) as usize,
+            u16_at(blob, 62) as usize,
+        )
     } else {
-        (u32_at(blob, 32) as usize, u16_at(blob, 48) as usize, u16_at(blob, 50) as usize)
+        (
+            u32_at(blob, 32) as usize,
+            u16_at(blob, 48) as usize,
+            u16_at(blob, 50) as usize,
+        )
     };
-    let headers: Vec<Shdr> = (0..e_shnum).map(|i| c.shdr(&blob[e_shoff + i * c.shdr_size()..])).collect();
+    let headers: Vec<Shdr> = (0..e_shnum)
+        .map(|i| c.shdr(&blob[e_shoff + i * c.shdr_size()..]))
+        .collect();
     let sh_str = &headers[e_shstrndx];
     let sh_strtab = &blob[sh_str.sh_offset as usize..(sh_str.sh_offset + sh_str.sh_size) as usize];
     let mut sections: Vec<ElfSection> = headers
@@ -169,7 +201,10 @@ pub fn elf_loader(
             header: sh.clone(),
             // a Python slice: clamped to the blob (a NOBITS section's offset may lie past its end)
             content: {
-                let (a, b) = ((sh.sh_offset as usize).min(blob.len()), ((sh.sh_offset + sh.sh_size) as usize).min(blob.len()));
+                let (a, b) = (
+                    (sh.sh_offset as usize).min(blob.len()),
+                    ((sh.sh_offset + sh.sh_size) as usize).min(blob.len()),
+                );
                 blob[a..b.max(a)].to_vec()
             },
         })
@@ -177,16 +212,34 @@ pub fn elf_loader(
 
     let entries = |sh: &ElfSection| -> Vec<Vec<u8>> {
         let n = (sh.header.sh_size / sh.header.sh_entsize) as usize;
-        (0..n).map(|i| sh.content[i * sh.header.sh_entsize as usize..(i + 1) * sh.header.sh_entsize as usize].to_vec()).collect()
+        (0..n)
+            .map(|i| {
+                sh.content
+                    [i * sh.header.sh_entsize as usize..(i + 1) * sh.header.sh_entsize as usize]
+                    .to_vec()
+            })
+            .collect()
     };
-    let symtab: Option<Vec<(u32, u16, u64)>> =
-        sections.iter().find(|sh| sh.header.sh_type == SHT_SYMTAB).map(|sh| entries(sh).iter().map(|e| c.sym(e)).collect());
-    let sym_strtab: Vec<u8> =
-        sections.iter().find(|sh| sh.header.sh_type == SHT_SYMTAB).map(|sh| sections[sh.header.sh_link as usize].content.clone()).unwrap_or_default();
+    let symtab: Option<Vec<(u32, u16, u64)>> = sections
+        .iter()
+        .find(|sh| sh.header.sh_type == SHT_SYMTAB)
+        .map(|sh| entries(sh).iter().map(|e| c.sym(e)).collect());
+    let sym_strtab: Vec<u8> = sections
+        .iter()
+        .find(|sh| sh.header.sh_type == SHT_SYMTAB)
+        .map(|sh| sections[sh.header.sh_link as usize].content.clone())
+        .unwrap_or_default();
 
     // Prealloc image for all fixed addresses.
-    let progbits: Vec<usize> = (0..sections.len()).filter(|&i| sections[i].header.sh_type == SHT_PROGBITS).collect();
-    let fixed_end = progbits.iter().filter(|&&i| sections[i].header.sh_addr != 0).map(|&i| sections[i].header.sh_addr + sections[i].header.sh_size).max().unwrap_or(0);
+    let progbits: Vec<usize> = (0..sections.len())
+        .filter(|&i| sections[i].header.sh_type == SHT_PROGBITS)
+        .collect();
+    let fixed_end = progbits
+        .iter()
+        .filter(|&&i| sections[i].header.sh_addr != 0)
+        .map(|&i| sections[i].header.sh_addr + sections[i].header.sh_size)
+        .max()
+        .unwrap_or(0);
     let mut image = vec![0u8; fixed_end as usize];
     for &i in &progbits {
         let sh = &mut sections[i];
@@ -211,7 +264,12 @@ pub fn elf_loader(
             if target_name == ".eh_frame" {
                 continue;
             }
-            let target_image_off = sections.iter().find(|t| t.name == target_name).unwrap().header.sh_addr;
+            let target_image_off = sections
+                .iter()
+                .find(|t| t.name == target_name)
+                .unwrap()
+                .header
+                .sh_addr;
             let symtab = symtab.as_ref().expect("a symbol table");
             for e in entries(sh) {
                 let (roff, sym_i, rtype, raddend) = c.rel(&e, rela);
@@ -235,20 +293,35 @@ fn getbits(value: i128, start: u32, end: u32) -> u32 {
 
 /// `i2u(32, value)`, then `struct.pack("<I")`, which refuses a value that does not fit
 fn u32_of(value: i128) -> u32 {
-    let v = if value >= 0 { value } else { (1i128 << 32) + value };
-    u32::try_from(v).unwrap_or_else(|_| panic!("struct.error: 'I' format requires 0 <= number <= 4294967295 ({v})"))
+    let v = if value >= 0 {
+        value
+    } else {
+        (1i128 << 32) + value
+    };
+    u32::try_from(v).unwrap_or_else(|_| {
+        panic!("struct.error: 'I' format requires 0 <= number <= 4294967295 ({v})")
+    })
 }
 
 /// `jit_loader(obj, base, link_libs, link_syms)`: the image of an object file, relocated to run at `base`. A call
 /// out of rel32 (x86-64) or branch (arm64) range goes through a trampoline appended to the image.
-pub fn jit_loader(obj: &[u8], base: u64, link_libs: &[&libloading::Library], link_syms: Option<&dyn Fn(&str) -> Option<u64>>) -> Vec<u8> {
+pub fn jit_loader(
+    obj: &[u8],
+    base: u64,
+    link_libs: &[&libloading::Library],
+    link_syms: LinkSyms<'_>,
+) -> Vec<u8> {
     let (mut image, _, relocs) = elf_loader(obj, 1, link_libs, link_syms);
     let base = base as i128;
     // This is needed because we have an object file, not a .so that has all internal references (like loads of constants from .rodata) resolved.
     for (ploc, tgt, r_type, r_addend) in relocs {
         let p = ploc as usize;
         let instr = u32_at(&image, p);
-        let (ploc, tgt, addend) = (ploc as i128, tgt as i128 + r_addend as i128, r_addend as i128);
+        let (ploc, tgt, addend) = (
+            ploc as i128,
+            tgt as i128 + r_addend as i128,
+            r_addend as i128,
+        );
         let v: u32 = match r_type {
             // https://refspecs.linuxfoundation.org/elf/x86_64-abi-0.95.pdf
             R_X86_64_PC32 => u32_of(tgt - ploc),
@@ -274,7 +347,9 @@ pub fn jit_loader(obj: &[u8], base: u64, link_libs: &[&libloading::Library], lin
             R_AARCH64_LDST64_ABS_LO12_NC => instr | (getbits(tgt, 3, 11) << 10),
             R_AARCH64_LDST128_ABS_LO12_NC => instr | (getbits(tgt, 4, 11) << 10),
             R_AARCH64_CALL26 | R_AARCH64_JUMP26 => {
-                if -(1i128 << 25) <= tgt - ploc - base && tgt - ploc - base <= ((1i128 << 25) - 1) * 4 {
+                if -(1i128 << 25) <= tgt - ploc - base
+                    && tgt - ploc - base <= ((1i128 << 25) - 1) * 4
+                {
                     instr | getbits(tgt - ploc - base, 2, 27)
                 } else {
                     // create trampoline:         LDR x17, 8  BR x17

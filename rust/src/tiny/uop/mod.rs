@@ -96,11 +96,79 @@ pub use Ops::*;
 
 impl Ops {
     pub const ALL: [Ops; 74] = [
-        SPECIAL, BUFFER, ALLOC, EXTERN, NOOP, REWRITE_ERROR, PARAM, REFPARAM, CALL, PROGRAM, LINEAR, SOURCE, BINARY,
-        SINK, AFTER, STACK, GETADDR, INDEX, SHRINK, LOAD, STORE, WMMA, CAST, BITCAST, EXP2, LOG2, SIN, SQRT, RECIP,
-        NEG, TRUNC, ADD, MUL, SHL, SHR, TRUNCDIV, MAX, TRUNCMOD, CMPLT, CMPNE, CMPEQ, XOR, OR, AND, THREEFRY, SUB,
-        FDIV, POW, DIV, MOD, WHERE, MULACC, BARRIER, RANGE, IF, END, ENDIF, BACKEDGE, CONST, CONTIGUOUS_BACKWARD,
-        DETACH, STAGE, COPY, MSELECT, MSTACK, NATIVE, RESHAPE, PERMUTE, EXPAND, PAD, UNSHARD, REDUCE, ALLREDUCE,
+        SPECIAL,
+        BUFFER,
+        ALLOC,
+        EXTERN,
+        NOOP,
+        REWRITE_ERROR,
+        PARAM,
+        REFPARAM,
+        CALL,
+        PROGRAM,
+        LINEAR,
+        SOURCE,
+        BINARY,
+        SINK,
+        AFTER,
+        STACK,
+        GETADDR,
+        INDEX,
+        SHRINK,
+        LOAD,
+        STORE,
+        WMMA,
+        CAST,
+        BITCAST,
+        EXP2,
+        LOG2,
+        SIN,
+        SQRT,
+        RECIP,
+        NEG,
+        TRUNC,
+        ADD,
+        MUL,
+        SHL,
+        SHR,
+        TRUNCDIV,
+        MAX,
+        TRUNCMOD,
+        CMPLT,
+        CMPNE,
+        CMPEQ,
+        XOR,
+        OR,
+        AND,
+        THREEFRY,
+        SUB,
+        FDIV,
+        POW,
+        DIV,
+        MOD,
+        WHERE,
+        MULACC,
+        BARRIER,
+        RANGE,
+        IF,
+        END,
+        ENDIF,
+        BACKEDGE,
+        CONST,
+        CONTIGUOUS_BACKWARD,
+        DETACH,
+        STAGE,
+        COPY,
+        MSELECT,
+        MSTACK,
+        NATIVE,
+        RESHAPE,
+        PERMUTE,
+        EXPAND,
+        PAD,
+        UNSHARD,
+        REDUCE,
+        ALLREDUCE,
         PYLITERAL,
     ];
     /// The `auto()` value.
@@ -161,23 +229,38 @@ pub mod group {
     use super::*;
     pub const UNARY: OpSet = OpSet::of(&[EXP2, LOG2, SIN, SQRT, RECIP, NEG, TRUNC]);
     pub const BINARY: OpSet = OpSet::of(&[
-        ADD, MUL, TRUNCDIV, MAX, TRUNCMOD, CMPLT, CMPNE, CMPEQ, XOR, SHL, SHR, OR, AND, THREEFRY, SUB, FDIV, POW, DIV,
-        MOD,
+        ADD, MUL, TRUNCDIV, MAX, TRUNCMOD, CMPLT, CMPNE, CMPEQ, XOR, SHL, SHR, OR, AND, THREEFRY,
+        SUB, FDIV, POW, DIV, MOD,
     ]);
     pub const TERNARY: OpSet = OpSet::of(&[WHERE, MULACC]);
     pub const ALU: OpSet = UNARY.union(BINARY).union(TERNARY);
     pub const BROADCASTABLE: OpSet = BINARY.union(TERNARY);
     pub const ELEMENTWISE: OpSet = ALU.with(&[CAST, BITCAST]);
     pub const UNARY_ELEMENTWISE: OpSet = UNARY.with(&[CAST]);
-    pub const DEFINES: OpSet = OpSet::of(&[PARAM, REFPARAM, Ops::BUFFER, ALLOC, EXTERN, Ops::BINARY]);
+    pub const DEFINES: OpSet =
+        OpSet::of(&[PARAM, REFPARAM, Ops::BUFFER, ALLOC, EXTERN, Ops::BINARY]);
     pub const IRREDUCIBLE: OpSet = OpSet::of(&[CONST, SPECIAL, RANGE, PARAM, GETADDR]);
     pub const MOVEMENT: OpSet = OpSet::of(&[RESHAPE, EXPAND, PERMUTE, PAD, SHRINK]);
     /// Ops with a shape from the shape of src[0] and the arg.
     pub const SHAPE_CHANGING: OpSet = MOVEMENT.with(&[UNSHARD, Ops::REDUCE]);
     /// Ops with the dtype of their first src.
     pub const PASSTHROUGH_DTYPE: OpSet = MOVEMENT.with(&[
-        LOAD, UNSHARD, Ops::REDUCE, AFTER, RANGE, CONTIGUOUS_BACKWARD, COPY, STAGE, DETACH, MSTACK, MSELECT, ALLREDUCE,
-        SPECIAL, END, NEG, TRUNC,
+        LOAD,
+        UNSHARD,
+        Ops::REDUCE,
+        AFTER,
+        RANGE,
+        CONTIGUOUS_BACKWARD,
+        COPY,
+        STAGE,
+        DETACH,
+        MSTACK,
+        MSELECT,
+        ALLREDUCE,
+        SPECIAL,
+        END,
+        NEG,
+        TRUNC,
     ]);
     /// Ops that may have a side effect each time they run.
     pub const EFFECT: OpSet = OpSet::of(&[STORE, CALL, BARRIER]);
@@ -191,7 +274,9 @@ pub mod group {
     pub const REDUCE: OpSet = OpSet::of(&[ADD, MUL, MAX]);
     /// These can change the dtype to bool.
     pub const COMPARISON: OpSet = OpSet::of(&[CMPLT, CMPNE, CMPEQ]);
-    pub const PROMOTE_DTYPE: OpSet = BROADCASTABLE.minus(COMPARISON).minus(OpSet::of(&[WHERE, THREEFRY, FDIV, SHL, SHR]));
+    pub const PROMOTE_DTYPE: OpSet = BROADCASTABLE
+        .minus(COMPARISON)
+        .minus(OpSet::of(&[WHERE, THREEFRY, FDIV, SHL, SHR]));
     pub const ALL: OpSet = OpSet(u128::MAX);
 }
 

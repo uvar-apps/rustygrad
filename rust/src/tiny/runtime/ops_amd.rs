@@ -27,9 +27,18 @@ const R_AMDGPU_REL64: u32 = 5;
 
 /// `_amd_program_image(dev, lib)`: the code object laid out and relocated, padded to whole dwords, and its kernel
 /// descriptor's launch data. `lds_size_in_kb` is the device's (`iface.props`), `gfx_major` its `target[0]`.
-pub fn amd_program_image(lds_size_in_kb: u32, gfx_major: u32, lib: &[u8]) -> (AMDProgramData, Vec<u8>) {
+pub fn amd_program_image(
+    lds_size_in_kb: u32,
+    gfx_major: u32,
+    lib: &[u8],
+) -> (AMDProgramData, Vec<u8>) {
     let (mut image, sections, relocs) = elf_loader(lib, 1, &[], None);
-    let rodata = sections.iter().find(|sh| sh.name == ".rodata").unwrap().header.sh_addr;
+    let rodata = sections
+        .iter()
+        .find(|sh| sh.name == ".rodata")
+        .unwrap()
+        .header
+        .sh_addr;
     for (off, sym, typ, addend) in relocs {
         assert!(typ == R_AMDGPU_REL64, "unknown AMD reloc {typ}");
         let o = off as usize;

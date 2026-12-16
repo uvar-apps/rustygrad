@@ -10,10 +10,10 @@ use std::rc::Rc;
 
 use super::super::dtype::{AddrSpace, Const};
 use super::super::mixin::elementwise::ElementwiseMixin;
+use super::super::uop::Ops;
 use super::super::uop::ops::{Arg, ArgObj, AxisType, Device, MArg, Sint, UOp, addrspace_repr};
 use super::super::uop::pattern::graph_rewrite;
 use super::super::uop::symbolic::{pm_drop_and_clauses, pm_simplify_valid, symbolic};
-use super::super::uop::Ops;
 
 /// `BufferizeOpts`: the arg of a STAGE.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -25,7 +25,11 @@ pub struct BufferizeOpts {
 
 impl BufferizeOpts {
     pub fn new(device: Option<Device>, addrspace: AddrSpace) -> Self {
-        BufferizeOpts { device, addrspace, removable: true }
+        BufferizeOpts {
+            device,
+            addrspace,
+            removable: true,
+        }
     }
     pub fn arg(self) -> Arg {
         Arg::Obj(Rc::new(self))
@@ -34,9 +38,15 @@ impl BufferizeOpts {
 
 impl ArgObj for BufferizeOpts {
     fn repr(&self) -> String {
-        let dev = self.device.as_ref().map_or("None".to_string(), Device::repr);
+        let dev = self
+            .device
+            .as_ref()
+            .map_or("None".to_string(), Device::repr);
         let rm = if self.removable { "True" } else { "False" };
-        format!("BufferizeOpts(device={dev}, addrspace={}, removable={rm})", addrspace_repr(self.addrspace))
+        format!(
+            "BufferizeOpts(device={dev}, addrspace={}, removable={rm})",
+            addrspace_repr(self.addrspace)
+        )
     }
     fn eq_obj(&self, o: &dyn ArgObj) -> bool {
         o.as_any().downcast_ref::<BufferizeOpts>() == Some(self)
@@ -111,7 +121,10 @@ pub fn stack_select(r0: &UOp, srcs: &[UOp]) -> UOp {
         return srcs[0].clone();
     }
     let half = 1usize << (usize::BITS - (srcs.len() - 1).leading_zeros() - 1);
-    r0.mod_(2 * half as i128).lt(half as i128).where_(&stack_select(r0, &srcs[..half]), &stack_select(r0, &srcs[half..]))
+    r0.mod_(2 * half as i128).lt(half as i128).where_(
+        stack_select(r0, &srcs[..half]),
+        stack_select(r0, &srcs[half..]),
+    )
 }
 
 /// `_apply_reshape(in_shape, out_shape, urngs)`
@@ -137,24 +150,48 @@ fn apply_reshape(in_shape: &[Sint], out_shape: &[Sint], urngs: &UOp) -> UOp {
     }
     axes_out.reverse();
     // this simplify is doing a lot of heavy lifting. this is the replacement for the reshape view merging code
-    let pm = symbolic().plus(&pm_simplify_valid()).plus(&pm_drop_and_clauses());
-    graph_rewrite(&UOp::sink(axes_out, Arg::None), &pm, None, false, Some("reshape"))
+    let pm = symbolic()
+        .plus(&pm_simplify_valid())
+        .plus(&pm_drop_and_clauses());
+    graph_rewrite(
+        &UOp::sink(axes_out, Arg::None),
+        &pm,
+        None,
+        false,
+        Some("reshape"),
+    )
 }
 
 /// `apply_movement_op(op, in_shape, arg, rngs)`: the definition of the movement ops.
 pub fn apply_movement_op(op: Ops, in_shape: &[Sint], arg: &MArg, rngs: &[UOp]) -> Vec<UOp> {
     match op {
         Ops::SHRINK => {
-            let MArg::Pairs(p) = arg else { panic!("SHRINK takes pairs") };
-            rngs.iter().zip(p).map(|(a, (off, _))| if matches!(off, Sint::Int(0)) { a.clone() } else { uadd(a, off) }).collect()
+            let MArg::Pairs(p) = arg else {
+                panic!("SHRINK takes pairs")
+            };
+            rngs.iter()
+                .zip(p)
+                .map(|(a, (off, _))| {
+                    if matches!(off, Sint::Int(0)) {
+                        a.clone()
+                    } else {
+                        uadd(a, off)
+                    }
+                })
+                .collect()
         }
         Ops::PERMUTE => {
             let order: Vec<i128> = arg.as_shape().iter().map(|s| s.as_int().unwrap()).collect();
-            argsort(&order).into_iter().map(|p| rngs[p].clone()).collect()
+            argsort(&order)
+                .into_iter()
+                .map(|p| rngs[p].clone())
+                .collect()
         }
         Ops::EXPAND => rngs[arg.as_shape().len()..].to_vec(),
         Ops::PAD => {
-            let MArg::Pairs(p) = arg else { panic!("PAD takes pairs") };
+            let MArg::Pairs(p) = arg else {
+                panic!("PAD takes pairs")
+            };
             let pm = symbolic().plus(&pm_simplify_valid());
             // NOTE: the .where(r-s, i) is not inside the graph_rewrite so that `convert_pad_to_where_to_keep_behavior_local`
             //       wraps the pad with only the newly added valid
@@ -173,7 +210,13 @@ pub fn apply_movement_op(op: Ops, in_shape: &[Sint], arg: &MArg, rngs: &[UOp]) -
                         Sint::Int(i) => r.lt(i),
                         Sint::UOp(u) => r.lt(&u),
                     };
-                    usub(r, off).valid(&graph_rewrite(&lo.bitwise_and(&hi), &pm, None, false, Some("pad")))
+                    usub(r, off).valid(&graph_rewrite(
+                        &lo.bitwise_and(&hi),
+                        &pm,
+                        None,
+                        false,
+                        Some("pad"),
+                    ))
                 })
                 .collect()
         }
@@ -191,7 +234,11 @@ pub fn apply_movement_op(op: Ops, in_shape: &[Sint], arg: &MArg, rngs: &[UOp]) -
                 .collect();
             let fwd: HashMap<UOp, UOp> = sub_array.iter().cloned().collect();
             let back: HashMap<UOp, UOp> = sub_array.into_iter().map(|(k, v)| (v, k)).collect();
-            let out = apply_reshape(in_shape, &arg.as_shape(), &sink.substitute(&fwd, None, false));
+            let out = apply_reshape(
+                in_shape,
+                &arg.as_shape(),
+                &sink.substitute(&fwd, None, false),
+            );
             out.substitute(&back, None, false).src().to_vec()
         }
         op => panic!("RuntimeError: {op} is not a MovementOp"),

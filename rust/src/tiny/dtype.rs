@@ -53,7 +53,16 @@ pub mod dtypes {
     pub const FP8_OCP: [DType; 2] = [Fp8E4M3, Fp8E5M2];
     pub const FP8_FNUZ: [DType; 2] = [Fp8E4M3Fnuz, Fp8E5M2Fnuz];
     pub const FP8S: [DType; 4] = [Fp8E4M3, Fp8E5M2, Fp8E4M3Fnuz, Fp8E5M2Fnuz];
-    pub const FLOATS: [DType; 8] = [Fp8E4M3, Fp8E5M2, Fp8E4M3Fnuz, Fp8E5M2Fnuz, F16, BF16, F32, F64];
+    pub const FLOATS: [DType; 8] = [
+        Fp8E4M3,
+        Fp8E5M2,
+        Fp8E4M3Fnuz,
+        Fp8E5M2Fnuz,
+        F16,
+        BF16,
+        F32,
+        F64,
+    ];
     pub const INT8S: [DType; 2] = [U8, I8];
     pub const INT16S: [DType; 2] = [U16, I16];
     pub const INT32S: [DType; 2] = [U32, I32];
@@ -63,12 +72,47 @@ pub mod dtypes {
     pub const INTS: [DType; 8] = [U8, U16, U32, U64, I8, I16, I32, I64];
     pub const WINTS: [DType; 9] = [U8, U16, U32, U64, I8, I16, I32, I64, WeakInt];
     pub const WEAKS: [DType; 2] = [WeakInt, WeakFloat];
-    pub const ALL: [DType; 17] =
-        [Fp8E4M3, Fp8E5M2, Fp8E4M3Fnuz, Fp8E5M2Fnuz, F16, BF16, F32, F64, U8, U16, U32, U64, I8, I16, I32, I64, Bool];
+    pub const ALL: [DType; 17] = [
+        Fp8E4M3,
+        Fp8E5M2,
+        Fp8E4M3Fnuz,
+        Fp8E5M2Fnuz,
+        F16,
+        BF16,
+        F32,
+        F64,
+        U8,
+        U16,
+        U32,
+        U64,
+        I8,
+        I16,
+        I32,
+        I64,
+        Bool,
+    ];
     /// Every dtype, `void` and the weak ones included.
     pub const EVERY: [DType; 20] = [
-        Void, WeakInt, Bool, I8, U8, I16, U16, I32, U32, I64, U64, WeakFloat, Fp8E4M3, Fp8E5M2, Fp8E4M3Fnuz,
-        Fp8E5M2Fnuz, F16, BF16, F32, F64,
+        Void,
+        WeakInt,
+        Bool,
+        I8,
+        U8,
+        I16,
+        U16,
+        I32,
+        U32,
+        I64,
+        U64,
+        WeakFloat,
+        Fp8E4M3,
+        Fp8E5M2,
+        Fp8E4M3Fnuz,
+        Fp8E5M2Fnuz,
+        F16,
+        BF16,
+        F32,
+        F64,
     ];
 
     pub fn is_float(x: DType) -> bool {
@@ -203,7 +247,11 @@ impl DType {
             return Const::Int(i128::MIN);
         }
         if dtypes::is_int(self) {
-            return Const::Int(if dtypes::is_unsigned(self) { 0 } else { -(1i128 << (self.bitsize() - 1)) });
+            return Const::Int(if dtypes::is_unsigned(self) {
+                0
+            } else {
+                -(1i128 << (self.bitsize() - 1))
+            });
         }
         if dtypes::is_float(self) {
             return match self.max_value() {
@@ -219,14 +267,20 @@ impl DType {
             return Const::Int(i128::MAX);
         }
         if dtypes::is_int(self) {
-            let Const::Int(min) = self.min_value() else { unreachable!() };
+            let Const::Int(min) = self.min_value() else {
+                unreachable!()
+            };
             return Const::Int((1i128 << self.bitsize()) - 1 + min);
         }
         // e4m3 and the fnuz fp8s have no inf: their largest value is the largest normal
         if dtypes::FP8S.contains(&self) && self != Fp8E5M2 {
             return Const::Float(fp8_to_float(fp8_cfg(self).5, self));
         }
-        if dtypes::is_float(self) { Const::Float(f64::INFINITY) } else { Const::Bool(true) }
+        if dtypes::is_float(self) {
+            Const::Float(f64::INFINITY)
+        } else {
+            Const::Bool(true)
+        }
     }
     /// `DType.const`: canonicalize a Python value for this dtype.
     pub fn konst(self, val: Const) -> Const {
@@ -256,7 +310,11 @@ impl DType {
             let f = if f.is_nan() { f64::NAN } else { f };
             return Const::Float(truncate_float(self, f));
         }
-        if self == Bool { Const::Bool(val.truthy()) } else { Const::Int(val.as_int()) }
+        if self == Bool {
+            Const::Bool(val.truthy())
+        } else {
+            Const::Int(val.as_int())
+        }
     }
 }
 
@@ -274,7 +332,12 @@ impl fmt::Display for DType {
 /// `DType.__lt__`: (priority, bitsize, name, fmt).
 impl Ord for DType {
     fn cmp(&self, o: &Self) -> Ordering {
-        (self.priority(), self.bitsize(), self.name(), self.fmt()).cmp(&(o.priority(), o.bitsize(), o.name(), o.fmt()))
+        (self.priority(), self.bitsize(), self.name(), self.fmt()).cmp(&(
+            o.priority(),
+            o.bitsize(),
+            o.name(),
+            o.fmt(),
+        ))
     }
 }
 impl PartialOrd for DType {
@@ -315,7 +378,11 @@ fn int_float_cmp(i: i128, f: f64) -> Option<std::cmp::Ordering> {
         return (-WEAKINT_LIMIT_F64).partial_cmp(&f);
     }
     if i == i128::MAX {
-        return Some(if f >= WEAKINT_LIMIT_F64 { Less } else { Greater });
+        return Some(if f >= WEAKINT_LIMIT_F64 {
+            Less
+        } else {
+            Greater
+        });
     }
     if f.is_infinite() {
         return Some(if f > 0.0 { Less } else { Greater });
@@ -342,9 +409,16 @@ impl PartialEq for Const {
             (Const::Int(a), Const::Int(b)) => a == b,
             (Const::Invalid, Const::Invalid) => true,
             // Python: True == 1 == 1.0
-            (Const::Bool(_) | Const::Int(_), Const::Bool(_) | Const::Int(_)) => self.as_int() == o.as_int(),
-            (Const::Float(f), Const::Bool(_) | Const::Int(_)) | (Const::Bool(_) | Const::Int(_), Const::Float(f)) => {
-                let i = if let Const::Float(_) = self { o.as_int() } else { self.as_int() };
+            (Const::Bool(_) | Const::Int(_), Const::Bool(_) | Const::Int(_)) => {
+                self.as_int() == o.as_int()
+            }
+            (Const::Float(f), Const::Bool(_) | Const::Int(_))
+            | (Const::Bool(_) | Const::Int(_), Const::Float(f)) => {
+                let i = if let Const::Float(_) = self {
+                    o.as_int()
+                } else {
+                    self.as_int()
+                };
                 int_float_cmp(i, *f) == Some(std::cmp::Ordering::Equal)
             }
             _ => false,
@@ -398,7 +472,9 @@ impl Const {
         match (self, o) {
             (Const::Bool(a), Const::Bool(b)) => a == b,
             (Const::Int(a), Const::Int(b)) => a == b,
-            (Const::Float(a), Const::Float(b)) => a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+            (Const::Float(a), Const::Float(b)) => {
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            }
             (Const::Invalid, Const::Invalid) => true,
             _ => false,
         }
@@ -410,13 +486,15 @@ impl Const {
     fn is_intlike(self) -> bool {
         matches!(self, Const::Bool(_) | Const::Int(_))
     }
-/// Python's ordering of two numbers: exact between an int and a float, `None` with a NaN.
+    /// Python's ordering of two numbers: exact between an int and a float, `None` with a NaN.
     pub fn py_cmp(self, o: Const) -> Option<std::cmp::Ordering> {
         match (self.is_intlike(), o.is_intlike()) {
             (true, true) => Some(self.as_int().cmp(&o.as_int())),
             (false, false) => self.as_float().partial_cmp(&o.as_float()),
             (true, false) => int_float_cmp(self.as_int(), o.as_float()),
-            (false, true) => int_float_cmp(o.as_int(), self.as_float()).map(std::cmp::Ordering::reverse),
+            (false, true) => {
+                int_float_cmp(o.as_int(), self.as_float()).map(std::cmp::Ordering::reverse)
+            }
         }
     }
     /// Python `<`.
@@ -425,7 +503,10 @@ impl Const {
     }
     /// Python `<=`.
     pub fn py_le(self, o: Const) -> bool {
-        matches!(self.py_cmp(o), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))
+        matches!(
+            self.py_cmp(o),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        )
     }
     /// Python `+` (bools add as ints). Ints saturate at the `i128` range, past any dtype's.
     pub fn py_add(self, o: Const) -> Const {
@@ -459,7 +540,10 @@ impl Const {
     /// Python `//`: floor division, CPython's `float_divmod` when either side is a float.
     pub fn py_floordiv(self, o: Const) -> Const {
         if self.is_intlike() && o.is_intlike() {
-            assert!(o.as_int() != 0, "ZeroDivisionError: integer division or modulo by zero");
+            assert!(
+                o.as_int() != 0,
+                "ZeroDivisionError: integer division or modulo by zero"
+            );
             return Const::Int(crate::tiny::helpers::floordiv(self.as_int(), o.as_int()));
         }
         let (x, y) = (self.as_float(), o.as_float());
@@ -479,7 +563,10 @@ impl Const {
     /// Python `%`: the floor modulo, CPython's `float_divmod` when either side is a float.
     pub fn py_mod(self, o: Const) -> Const {
         if self.is_intlike() && o.is_intlike() {
-            assert!(o.as_int() != 0, "ZeroDivisionError: integer division or modulo by zero");
+            assert!(
+                o.as_int() != 0,
+                "ZeroDivisionError: integer division or modulo by zero"
+            );
             return Const::Int(crate::tiny::helpers::floormod(self.as_int(), o.as_int()));
         }
         let (x, y) = (self.as_float(), o.as_float());
@@ -501,11 +588,20 @@ impl Const {
         }
     }
     /// Python `&`, `|`, `^`: bool with bool stays bool.
-    pub fn py_bitop(self, o: Const, ints: fn(i128, i128) -> i128, bools: fn(bool, bool) -> bool) -> Const {
+    pub fn py_bitop(
+        self,
+        o: Const,
+        ints: fn(i128, i128) -> i128,
+        bools: fn(bool, bool) -> bool,
+    ) -> Const {
         match (self, o) {
             (Const::Bool(a), Const::Bool(b)) => Const::Bool(bools(a, b)),
             (a, b) if a.is_intlike() && b.is_intlike() => Const::Int(ints(a.as_int(), b.as_int())),
-            (a, b) => panic!("TypeError: unsupported operand types for bitwise op: {} and {}", a.py_type(), b.py_type()),
+            (a, b) => panic!(
+                "TypeError: unsupported operand types for bitwise op: {} and {}",
+                a.py_type(),
+                b.py_type()
+            ),
         }
     }
     /// The Python type name, for the UOp cache key's `type(arg)`.
@@ -555,7 +651,11 @@ pub fn py_float_repr(x: f64) -> String {
         // Rust printed an exponent inside Python's plain range: expand it
         let v = format!("{x:.17}");
         let t = v.trim_end_matches('0');
-        return if t.ends_with('.') { format!("{t}0") } else { t.to_string() };
+        return if t.ends_with('.') {
+            format!("{t}0")
+        } else {
+            t.to_string()
+        };
     }
     s
 }
@@ -579,8 +679,21 @@ pub fn from_py_list(x: &[Const]) -> DType {
         return strong_dtype(dt);
     }
     // a vconst also holds Invalid
-    let ints: Vec<i128> = x.iter().filter_map(|v| if let Const::Int(i) = v { Some(*i) } else { None }).collect();
-    commit_int(Const::Int(*ints.iter().min().unwrap()), Const::Int(*ints.iter().max().unwrap()), None)
+    let ints: Vec<i128> = x
+        .iter()
+        .filter_map(|v| {
+            if let Const::Int(i) = v {
+                Some(*i)
+            } else {
+                None
+            }
+        })
+        .collect();
+    commit_int(
+        Const::Int(*ints.iter().min().unwrap()),
+        Const::Int(*ints.iter().max().unwrap()),
+        None,
+    )
 }
 
 /// `to_dtype`: by name, including the legacy aliases.
@@ -624,8 +737,16 @@ pub fn commit_int(lo: Const, hi: Const, default_int: Option<DType>) -> DType {
     if lo.py_eq(hi) && !(I64.min_value().py_le(lo) && lo.py_le(U64.max_value())) {
         panic!("OverflowError: {lo:?} does not fit any int");
     }
-    let ladder = [default_int.unwrap_or_else(dtypes::default_int), I32, I64, U64];
-    ladder.into_iter().find(|dt| dt.min_value().py_le(lo) && hi.py_le(dt.max_value())).unwrap_or(I64)
+    let ladder = [
+        default_int.unwrap_or_else(dtypes::default_int),
+        I32,
+        I64,
+        U64,
+    ];
+    ladder
+        .into_iter()
+        .find(|dt| dt.min_value().py_le(lo) && hi.py_le(dt.max_value()))
+        .unwrap_or(I64)
 }
 
 pub fn weak_dtype(dtype: DType) -> DType {
@@ -665,13 +786,22 @@ fn recursive_parents(d: DType) -> u32 {
     if d == F64 {
         return bit(F64);
     }
-    promo_lattice(d).iter().fold(bit(d), |acc, &p| acc | recursive_parents(p))
+    promo_lattice(d)
+        .iter()
+        .fold(bit(d), |acc, &p| acc | recursive_parents(p))
 }
 
 /// `least_upper_dtype`: the least common ancestor in the promotion lattice.
 pub fn least_upper_dtype(ds: &[DType]) -> DType {
-    let common = ds.iter().fold(u32::MAX, |acc, &d| acc & recursive_parents(d));
-    dtypes::EVERY.iter().copied().filter(|d| common & (1 << dtypes::EVERY.iter().position(|x| x == d).unwrap()) != 0).min().unwrap()
+    let common = ds
+        .iter()
+        .fold(u32::MAX, |acc, &d| acc & recursive_parents(d));
+    dtypes::EVERY
+        .iter()
+        .copied()
+        .filter(|d| common & (1 << dtypes::EVERY.iter().position(|x| x == d).unwrap()) != 0)
+        .min()
+        .unwrap()
 }
 
 pub fn least_upper_float(dt: DType) -> DType {
@@ -690,7 +820,9 @@ pub fn can_lossless_cast(dt0: DType, dt1: DType) -> bool {
         return true;
     }
     if dtypes::is_int(dt1) {
-        return dtypes::is_int(dt0) && dt1.min_value().as_float() <= dt0.min_value().as_float() && dt0.max_value().as_float() <= dt1.max_value().as_float();
+        return dtypes::is_int(dt0)
+            && dt1.min_value().as_float() <= dt0.min_value().as_float()
+            && dt0.max_value().as_float() <= dt1.max_value().as_float();
     }
     if !dtypes::FLOATS.contains(&dt1) {
         return false;
@@ -803,10 +935,42 @@ pub fn float_to_bf16(x: f64) -> f64 {
 /// `_fp8_cfg`: (bias, sig_bits, mant_mask, min_denorm_half, ovf_threshold, max_norm, min_norm).
 fn fp8_cfg(d: DType) -> (i64, u32, u64, u64, u64, u64, u64) {
     match d {
-        Fp8E4M3 => (7, 4, 0x7, 0x3F50000000000000, 0x407D000000000000, 0x7E, 0x3F90000000000000),
-        Fp8E5M2 => (15, 3, 0x3, 0x3EE0000000000000, 0x40EE000000000000 - 1, 0x7B, 0x3F10000000000000),
-        Fp8E4M3Fnuz => (8, 4, 0x7, 0x3F40000000000000, 0x406F000000000000 - 1, 0x7F, 0x3F80000000000000),
-        Fp8E5M2Fnuz => (16, 3, 0x3, 0x3ED0000000000000, 0x40EE000000000000 - 1, 0x7F, 0x3F00000000000000),
+        Fp8E4M3 => (
+            7,
+            4,
+            0x7,
+            0x3F50000000000000,
+            0x407D000000000000,
+            0x7E,
+            0x3F90000000000000,
+        ),
+        Fp8E5M2 => (
+            15,
+            3,
+            0x3,
+            0x3EE0000000000000,
+            0x40EE000000000000 - 1,
+            0x7B,
+            0x3F10000000000000,
+        ),
+        Fp8E4M3Fnuz => (
+            8,
+            4,
+            0x7,
+            0x3F40000000000000,
+            0x406F000000000000 - 1,
+            0x7F,
+            0x3F80000000000000,
+        ),
+        Fp8E5M2Fnuz => (
+            16,
+            3,
+            0x3,
+            0x3ED0000000000000,
+            0x40EE000000000000 - 1,
+            0x7F,
+            0x3F00000000000000,
+        ),
         _ => panic!("Only for fp8s"),
     }
 }
@@ -820,9 +984,11 @@ pub fn float_to_fp8(x: f64, dtype: DType) -> u64 {
         return if x.is_sign_positive() { 0x7f } else { 0xff };
     }
     if dtype == Fp8E5M2 && !x.is_finite() {
-        return (if x.is_sign_positive() { 0 } else { 0x80 }) | (if x.is_infinite() { 0x7c } else { 0x7f });
+        return (if x.is_sign_positive() { 0 } else { 0x80 })
+            | (if x.is_infinite() { 0x7c } else { 0x7f });
     }
-    let (bias, sig_bits, mant_mask, min_denorm_half, ovf_threshold, max_norm, min_norm) = fp8_cfg(dtype);
+    let (bias, sig_bits, mant_mask, min_denorm_half, ovf_threshold, max_norm, min_norm) =
+        fp8_cfg(dtype);
     let xbits = x.to_bits();
     let half_ulp = 1u64 << (52 - sig_bits);
     let sign = ((xbits >> 63) & 1) << 7;
@@ -852,7 +1018,11 @@ pub fn float_to_fp8(x: f64, dtype: DType) -> u64 {
         res
     };
     // fnuz has no negative zero
-    if dtypes::FP8_FNUZ.contains(&dtype) && res == 0 { 0 } else { res | sign }
+    if dtypes::FP8_FNUZ.contains(&dtype) && res == 0 {
+        0
+    } else {
+        res | sign
+    }
 }
 
 pub fn fp8_to_float(x: u64, dtype: DType) -> f64 {
@@ -869,7 +1039,11 @@ pub fn fp8_to_float(x: u64, dtype: DType) -> f64 {
     let (sign, exp, mantissa) = ((x >> 7) & 1, (x >> mant_bits) & exp_max, x & mant_max);
     if !dtypes::FP8_FNUZ.contains(&dtype) && exp == exp_max {
         if dtype == Fp8E5M2 {
-            let v = if mantissa != 0 { f64::NAN } else { f64::INFINITY };
+            let v = if mantissa != 0 {
+                f64::NAN
+            } else {
+                f64::INFINITY
+            };
             return if sign == 1 { -v } else { v };
         }
         if mantissa == mant_max {
@@ -877,7 +1051,11 @@ pub fn fp8_to_float(x: u64, dtype: DType) -> f64 {
         }
     }
     let m = mantissa as f64 / (mant_max + 1) as f64;
-    let val = if exp == 0 { m * 2f64.powi((1 - bias) as i32) } else { (1.0 + m) * 2f64.powi(exp as i32 - bias as i32) };
+    let val = if exp == 0 {
+        m * 2f64.powi((1 - bias) as i32)
+    } else {
+        (1.0 + m) * 2f64.powi(exp as i32 - bias as i32)
+    };
     if sign == 1 { -val } else { val }
 }
 
@@ -944,7 +1122,11 @@ fn from_bits(b: u64, dtype: DType) -> Const {
 
 /// `bitcast(x, in_dtype, out_dtype)` on a constant.
 pub fn bitcast(x: Const, in_dtype: DType, out_dtype: DType) -> Const {
-    assert_eq!(in_dtype.itemsize(), out_dtype.itemsize(), "bitcast itemsize mismatch");
+    assert_eq!(
+        in_dtype.itemsize(),
+        out_dtype.itemsize(),
+        "bitcast itemsize mismatch"
+    );
     from_bits(to_bits(x, in_dtype), out_dtype)
 }
 
@@ -979,7 +1161,10 @@ mod tests {
         assert!(!can_lossless_cast(F16, BF16));
         assert_eq!(I8.konst(Const::Int(200)), Const::Int(-56));
         assert_eq!(U8.konst(Const::Float(f64::INFINITY)), Const::Int(255));
-        assert_eq!(bitcast(Const::Float(1.0), F32, U32), Const::Int(0x3f80_0000));
+        assert_eq!(
+            bitcast(Const::Float(1.0), F32, U32),
+            Const::Int(0x3f80_0000)
+        );
         assert_eq!(float_to_fp8(1.0, Fp8E4M3), 0x38);
         assert_eq!(fp8_to_float(0x38, Fp8E4M3), 1.0);
         assert_eq!(py_float_repr(1e16), "1e+16");

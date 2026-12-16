@@ -17,11 +17,19 @@ fn rewrite_into_function(call: &UOp) -> Option<UOp> {
     let new_body = graph_rewrite(&call.body(), &multi_pm(), None, false, Some("subcall"));
     assert!(new_body.op() == Ops::SINK);
     let mut src = vec![new_body];
-    src.extend(call.src()[1..].iter().map(|a| if a.op() == Ops::UNSHARD { a.src()[0].clone() } else { a.clone() }));
+    src.extend(call.src()[1..].iter().map(|a| {
+        if a.op() == Ops::UNSHARD {
+            a.src()[0].clone()
+        } else {
+            a.clone()
+        }
+    }));
     Some(call.with_src(src))
 }
 
-fn unported(what: &'static str) -> impl Fn(&super::super::uop::pattern::Captures, &mut dyn std::any::Any) -> Option<UOp> {
+fn unported(
+    what: &'static str,
+) -> impl Fn(&super::super::uop::pattern::Captures, &mut dyn std::any::Any) -> Option<UOp> {
     move |_, _| panic!("not ported yet: multi.py {what}")
 }
 

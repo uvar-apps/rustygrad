@@ -18,7 +18,6 @@ use super::uop::ops::{Arg, ArgObj, Sint, UOp, sint_add, sint_mul, ssimplify};
 use super::uop::pattern::PatternMatcher;
 use super::uop::{Ops, group};
 
-
 /// One argument of a program, as `TinyELF.signature` holds it: (name, addrspace, dtype, shape). An ALU argument is a
 /// value, the rest are buffers.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +47,12 @@ impl TinyELF {
             .iter()
             .map(|p| {
                 let a = p.arg().as_param();
-                SigEntry { name: a.name.clone(), addrspace: a.addrspace, dtype: p.dtype(), shape: p.shape_opt() }
+                SigEntry {
+                    name: a.name.clone(),
+                    addrspace: a.addrspace,
+                    dtype: p.dtype(),
+                    shape: p.shape_opt(),
+                }
             })
             .collect();
         let lib = match prg.src()[3].arg() {
@@ -58,7 +62,11 @@ impl TinyELF {
         TinyELF {
             lib,
             name: prg.src()[0].arg().as_kernel().function_name(),
-            target: prg.arg().as_obj::<super::uop::ops::ProgramInfo>().target.clone(),
+            target: prg
+                .arg()
+                .as_obj::<super::uop::ops::ProgramInfo>()
+                .target
+                .clone(),
             signature,
             profile_key: Some(prg.key()),
         }
@@ -71,7 +79,11 @@ impl TinyELF {
         signature
             .iter()
             .map(|e| {
-                let dt = if e.addrspace != AddrSpace::Alu { DType::U64 } else { e.dtype };
+                let dt = if e.addrspace != AddrSpace::Alu {
+                    DType::U64
+                } else {
+                    e.dtype
+                };
                 offset = offset.div_ceil(dt.itemsize()) * dt.itemsize();
                 let at = offset;
                 offset += dt.itemsize();
@@ -113,7 +125,9 @@ pub mod compilers {
     /// `HIPCompiler(target.arch)`, for `HIPRenderer`
     pub fn hip(arch: &str) -> Option<Rc<dyn Compiler>> {
         #[cfg(any(feature = "rocm", feature = "clang"))]
-        return Some(Rc::new(super::super::runtime::support::compiler_amd::HIPCompiler::new(arch)));
+        return Some(Rc::new(
+            super::super::runtime::support::compiler_amd::HIPCompiler::new(arch),
+        ));
         #[cfg(not(any(feature = "rocm", feature = "clang")))]
         return {
             let _ = arch;
@@ -124,7 +138,11 @@ pub mod compilers {
     /// `ClangCompiler(target.arch.split(","))`, for `ClangRenderer`
     pub fn clang(arch: &str) -> Option<Rc<dyn Compiler>> {
         #[cfg(any(feature = "rocm", feature = "clang"))]
-        return Some(Rc::new(super::super::runtime::support::compiler_cpu::ClangCompiler::new(&arch.split(',').collect::<Vec<_>>())));
+        return Some(Rc::new(
+            super::super::runtime::support::compiler_cpu::ClangCompiler::new(
+                &arch.split(',').collect::<Vec<_>>(),
+            ),
+        ));
         #[cfg(not(any(feature = "rocm", feature = "clang")))]
         return {
             let _ = arch;
@@ -135,7 +153,12 @@ pub mod compilers {
     /// `CPULLVMCompiler(target.arch.split(","))`, for `CPULLVMRenderer`
     pub fn cpu_llvm(arch: &str) -> Option<Rc<dyn Compiler>> {
         #[cfg(any(feature = "rocm", feature = "clang"))]
-        return Some(Rc::new(super::super::runtime::support::compiler_llvm::cpu_llvm_compiler(&arch.split(',').collect::<Vec<_>>(), None)));
+        return Some(Rc::new(
+            super::super::runtime::support::compiler_llvm::cpu_llvm_compiler(
+                &arch.split(',').collect::<Vec<_>>(),
+                None,
+            ),
+        ));
         #[cfg(not(any(feature = "rocm", feature = "clang")))]
         return {
             let _ = arch;
@@ -166,16 +189,27 @@ pub struct Estimates {
 
 impl Default for Estimates {
     fn default() -> Self {
-        Estimates { ops: Sint::Int(0), lds: Sint::Int(0), mem: Sint::Int(0) }
+        Estimates {
+            ops: Sint::Int(0),
+            lds: Sint::Int(0),
+            mem: Sint::Int(0),
+        }
     }
 }
 
 impl ArgObj for Estimates {
     fn repr(&self) -> String {
-        format!("Estimates(ops={}, lds={}, mem={})", self.ops.repr(), self.lds.repr(), self.mem.repr())
+        format!(
+            "Estimates(ops={}, lds={}, mem={})",
+            self.ops.repr(),
+            self.lds.repr(),
+            self.mem.repr()
+        )
     }
     fn eq_obj(&self, o: &dyn ArgObj) -> bool {
-        o.as_any().downcast_ref::<Estimates>().is_some_and(|o| o.ops == self.ops && o.lds == self.lds && o.mem == self.mem)
+        o.as_any()
+            .downcast_ref::<Estimates>()
+            .is_some_and(|o| o.ops == self.ops && o.lds == self.lds && o.mem == self.mem)
     }
     fn hash_obj(&self, h: &mut dyn Hasher) {
         let mut h = h;
@@ -200,12 +234,18 @@ impl Estimates {
         let mut mult_stack: Vec<Sint> = vec![];
         // ALUs used for indexing don't count as flops. the toposort stops at END/BACKEDGE so loop bodies still count
         let idxs: Vec<UOp> = if ignore_indexing {
-            uops.iter().filter(|u| matches!(u.op(), Ops::INDEX | Ops::SHRINK)).flat_map(|u| u.src()[1..].to_vec()).collect()
+            uops.iter()
+                .filter(|u| matches!(u.op(), Ops::INDEX | Ops::SHRINK))
+                .flat_map(|u| u.src()[1..].to_vec())
+                .collect()
         } else {
             vec![]
         };
         let gate = |x: &UOp| !matches!(x.op(), Ops::END | Ops::BACKEDGE);
-        let excluded: HashSet<UOp> = UOp::sink(idxs, Arg::None).toposort_gated(Some(&gate), false).into_iter().collect();
+        let excluded: HashSet<UOp> = UOp::sink(idxs, Arg::None)
+            .toposort_gated(Some(&gate), false)
+            .into_iter()
+            .collect();
         for u in uops {
             if matches!(u.op(), Ops::LOAD | Ops::STORE) {
                 let mut buf = u.clone();
@@ -216,9 +256,22 @@ impl Estimates {
                     // u.src[0] is INDEX, cap at buffer size for re-reads (e.g. matmul)
                     let s0 = &u.src()[0];
                     let key = (buf.clone(), u.op());
-                    let prev = mem.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone()).unwrap_or(Sint::Int(0));
-                    let accessed = sint_add(&prev, &sint_mul(&Sint::Int(s0.max_numel() * s0.dtype().itemsize() as i128), &mults));
-                    let v = smin(&[accessed, Sint::Int(buf.max_numel() * buf.dtype().itemsize() as i128)]);
+                    let prev = mem
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or(Sint::Int(0));
+                    let accessed = sint_add(
+                        &prev,
+                        &sint_mul(
+                            &Sint::Int(s0.max_numel() * s0.dtype().itemsize() as i128),
+                            &mults,
+                        ),
+                    );
+                    let v = smin(&[
+                        accessed,
+                        Sint::Int(buf.max_numel() * buf.dtype().itemsize() as i128),
+                    ]);
                     match mem.iter_mut().find(|(k, _)| *k == key) {
                         Some(e) => e.1 = v,
                         None => mem.push((key, v)),
@@ -230,12 +283,20 @@ impl Estimates {
                 // unbounded loop, unknown trip count
                 if u.dtype() != DType::Void {
                     let bound = u.src()[0].without_after().simplify();
-                    let b = if !bound.ranges().is_empty() { Sint::Int(bound.vmax().as_int()) } else { bound.ssimplify() };
+                    let b = if !bound.ranges().is_empty() {
+                        Sint::Int(bound.vmax().as_int())
+                    } else {
+                        bound.ssimplify()
+                    };
                     mults = sint_mul(&mults, &b);
                     // SPECIAL are already counted in mults
                     if let Sint::UOp(m) = &mults {
-                        let subs: HashMap<UOp, UOp> =
-                            m.toposort().into_iter().filter(|x| x.op() == Ops::SPECIAL).map(|x| (x.clone(), x.const_like(Const::Int(0)))).collect();
+                        let subs: HashMap<UOp, UOp> = m
+                            .toposort()
+                            .into_iter()
+                            .filter(|x| x.op() == Ops::SPECIAL)
+                            .map(|x| (x.clone(), x.const_like(Const::Int(0))))
+                            .collect();
                         mults = Sint::UOp(m.substitute(&subs, None, false));
                     }
                 }
@@ -245,31 +306,62 @@ impl Estimates {
                 // NOTE: we don't push to the mult_stack here, you can't end these
                 mults = sint_mul(&mults, &u.src()[0].ssimplify());
             } else if u.op() == Ops::LOAD && u.src()[0].addrspace() != Some(AddrSpace::Reg) {
-                lds = sint_add(&lds, &sint_mul(&Sint::Int(u.max_numel() * u.dtype().itemsize() as i128), &mults));
+                lds = sint_add(
+                    &lds,
+                    &sint_mul(
+                        &Sint::Int(u.max_numel() * u.dtype().itemsize() as i128),
+                        &mults,
+                    ),
+                );
             } else if u.op() == Ops::STORE && u.src()[0].addrspace() != Some(AddrSpace::Reg) {
-                lds = sint_add(&lds, &sint_mul(&Sint::Int(u.max_numel() * u.src()[1].dtype().itemsize() as i128), &mults));
+                lds = sint_add(
+                    &lds,
+                    &sint_mul(
+                        &Sint::Int(u.max_numel() * u.src()[1].dtype().itemsize() as i128),
+                        &mults,
+                    ),
+                );
             } else if group::ALU.contains(u.op()) && !excluded.contains(u) {
                 let k = Sint::Int(if u.op() == Ops::MULACC { 2 } else { 1 });
-                flops = sint_add(&flops, &sint_mul(&sint_mul(&mults, &k), &Sint::Int(u.max_numel())));
+                flops = sint_add(
+                    &flops,
+                    &sint_mul(&sint_mul(&mults, &k), &Sint::Int(u.max_numel())),
+                );
             } else if u.op() == Ops::WMMA && !excluded.contains(u) {
                 // 2 * prod(dims) // threads * mults
                 let a = u.arg().as_tuple();
                 let dims: i128 = a[0].as_tuple().iter().map(Arg::as_int).product();
                 let threads = a[2].as_int();
-                flops = sint_add(&flops, &sint_mul(&Sint::Int((2 * dims).div_euclid(threads)), &mults));
+                flops = sint_add(
+                    &flops,
+                    &sint_mul(&Sint::Int((2 * dims).div_euclid(threads)), &mults),
+                );
             }
         }
         let mut total = Sint::Int(0);
         for (_, v) in &mem {
             total = sint_add(&total, v);
         }
-        Estimates { ops: ssimplify(&flops), lds, mem: total }
+        Estimates {
+            ops: ssimplify(&flops),
+            lds,
+            mem: total,
+        }
     }
 }
 
 /// `smin(*lst)`: the min of the ints, then `UOp.minimum` over the UOps and it, simplified.
 pub fn smin(lst: &[Sint]) -> Sint {
-    let uops: Vec<UOp> = lst.iter().filter_map(|s| if let Sint::UOp(u) = s { Some(u.clone()) } else { None }).collect();
+    let uops: Vec<UOp> = lst
+        .iter()
+        .filter_map(|s| {
+            if let Sint::UOp(u) = s {
+                Some(u.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
     let nums: Vec<i128> = lst.iter().filter_map(Sint::as_int).collect();
     if uops.is_empty() {
         return Sint::Int(*nums.iter().min().expect("smin of nothing"));
@@ -328,19 +420,27 @@ impl Renderer {
                 // HIPRenderer: fp8 only where the arch has it
                 cstyle::Dialect::Hip => {
                     let fp8 = cstyle::amd_fp8s(&self.target.arch);
-                    all.into_iter().filter(|d| !dtypes::FP8S.contains(d) || fp8.contains(d)).collect()
+                    all.into_iter()
+                        .filter(|d| !dtypes::FP8S.contains(d) || fp8.contains(d))
+                        .collect()
                 }
                 // ClangRenderer: bfloat16 only on x86 and arm, and no fp8
                 cstyle::Dialect::Clang => {
-                    let bf16 = self.target.arch.starts_with("x86") || self.target.arch.starts_with("arm");
-                    all.into_iter().filter(|d| (*d != DType::BF16 || bf16) && !dtypes::FP8S.contains(d)).collect()
+                    let bf16 =
+                        self.target.arch.starts_with("x86") || self.target.arch.starts_with("arm");
+                    all.into_iter()
+                        .filter(|d| (*d != DType::BF16 || bf16) && !dtypes::FP8S.contains(d))
+                        .collect()
                 }
             },
             // CPULLVMRenderer: bfloat16 only on x86 and arm, and no fp8
             Lang::Llvm(l) => match l.flavor {
                 llvmir::Flavor::Cpu => {
-                    let bf16 = self.target.arch.starts_with("x86") || self.target.arch.starts_with("arm");
-                    all.into_iter().filter(|d| (*d != DType::BF16 || bf16) && !dtypes::FP8S.contains(d)).collect()
+                    let bf16 =
+                        self.target.arch.starts_with("x86") || self.target.arch.starts_with("arm");
+                    all.into_iter()
+                        .filter(|d| (*d != DType::BF16 || bf16) && !dtypes::FP8S.contains(d))
+                        .collect()
                 }
             },
         }

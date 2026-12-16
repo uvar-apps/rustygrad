@@ -111,7 +111,11 @@ impl Comgr {
         // SAFETY: comgr returns a static string for any status
         let msg = unsafe {
             (self.amd_comgr_status_string)(status, &mut s);
-            if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() }
+            if s.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(s).to_string_lossy().into_owned()
+            }
         };
         Err(format!("comgr fail {status}, {msg}"))
     }
@@ -122,10 +126,20 @@ impl Comgr {
         let mut sz = 0usize;
         // SAFETY: comgr fills `data` and `sz`; the buffer is `sz` bytes long
         unsafe {
-            self.check((self.amd_comgr_action_data_get_data)(data_set, kind, 0, &mut data))?;
-            self.check((self.amd_comgr_get_data)(data, &mut sz, std::ptr::null_mut()))?;
+            self.check((self.amd_comgr_action_data_get_data)(
+                data_set, kind, 0, &mut data,
+            ))?;
+            self.check((self.amd_comgr_get_data)(
+                data,
+                &mut sz,
+                std::ptr::null_mut(),
+            ))?;
             let mut buf = vec![0u8; sz];
-            self.check((self.amd_comgr_get_data)(data, &mut sz, buf.as_mut_ptr().cast()))?;
+            self.check((self.amd_comgr_get_data)(
+                data,
+                &mut sz,
+                buf.as_mut_ptr().cast(),
+            ))?;
             self.check((self.amd_comgr_release_data)(data))?;
             Ok(buf)
         }
@@ -133,10 +147,15 @@ impl Comgr {
 
     /// `set_options(action_info, options)`: the options split on single spaces, as a list
     fn set_options(&self, action_info: Handle, options: &str) -> Result<(), String> {
-        let list: Vec<CString> = options.split(' ').map(|o| CString::new(o).unwrap()).collect();
+        let list: Vec<CString> = options
+            .split(' ')
+            .map(|o| CString::new(o).unwrap())
+            .collect();
         let ptrs: Vec<*const c_char> = list.iter().map(|c| c.as_ptr()).collect();
         // SAFETY: `ptrs` points into `list`, which outlives the call
-        self.check(unsafe { (self.amd_comgr_action_info_set_option_list)(action_info, ptrs.as_ptr(), ptrs.len()) })
+        self.check(unsafe {
+            (self.amd_comgr_action_info_set_option_list)(action_info, ptrs.as_ptr(), ptrs.len())
+        })
     }
 }
 
@@ -145,14 +164,25 @@ pub fn compile_hip(prg: &str, arch: &str, asm: bool) -> Result<Vec<u8>, String> 
     let c = comgr()?;
     let e = c.enums;
     let mut action_info: Handle = 0;
-    let (mut data_set_src, mut data_set_bc, mut data_set_reloc, mut data_set_exec): (Handle, Handle, Handle, Handle) = (0, 0, 0, 0);
+    let (mut data_set_src, mut data_set_bc, mut data_set_reloc, mut data_set_exec): (
+        Handle,
+        Handle,
+        Handle,
+        Handle,
+    ) = (0, 0, 0, 0);
     let mut data_src: Handle = 0;
     let isa = CString::new(format!("amdgcn-amd-amdhsa--{arch}")).unwrap();
     // SAFETY: each handle is created by comgr before use and released below
     unsafe {
         c.check((c.amd_comgr_create_action_info)(&mut action_info))?;
-        c.check((c.amd_comgr_action_info_set_language)(action_info, e.language_hip))?;
-        c.check((c.amd_comgr_action_info_set_isa_name)(action_info, isa.as_ptr()))?;
+        c.check((c.amd_comgr_action_info_set_language)(
+            action_info,
+            e.language_hip,
+        ))?;
+        c.check((c.amd_comgr_action_info_set_isa_name)(
+            action_info,
+            isa.as_ptr(),
+        ))?;
         c.check((c.amd_comgr_action_info_set_logging)(action_info, true))?;
 
         c.check((c.amd_comgr_create_data_set)(&mut data_set_src))?;
@@ -161,14 +191,26 @@ pub fn compile_hip(prg: &str, arch: &str, asm: bool) -> Result<Vec<u8>, String> 
         c.check((c.amd_comgr_create_data_set)(&mut data_set_exec))?;
 
         c.check((c.amd_comgr_create_data)(e.data_kind_source, &mut data_src))?;
-        c.check((c.amd_comgr_set_data)(data_src, prg.len(), prg.as_ptr().cast()))?;
+        c.check((c.amd_comgr_set_data)(
+            data_src,
+            prg.len(),
+            prg.as_ptr().cast(),
+        ))?;
 
         if asm {
             c.check((c.amd_comgr_set_data_name)(data_src, c"<null>.s".as_ptr()))?;
             c.check((c.amd_comgr_data_set_add)(data_set_src, data_src))?;
-            let status = (c.amd_comgr_do_action)(e.action_assemble_source_to_relocatable, action_info, data_set_src, data_set_reloc);
+            let status = (c.amd_comgr_do_action)(
+                e.action_assemble_source_to_relocatable,
+                action_info,
+                data_set_src,
+                data_set_reloc,
+            );
             if status != 0 {
-                println!("{}", String::from_utf8_lossy(&c.get_data(data_set_reloc, e.data_kind_log)?));
+                println!(
+                    "{}",
+                    String::from_utf8_lossy(&c.get_data(data_set_reloc, e.data_kind_log)?)
+                );
                 return Err("assemble failed".into());
             }
         } else {
@@ -194,17 +236,35 @@ pub fn compile_hip(prg: &str, arch: &str, asm: bool) -> Result<Vec<u8>, String> 
                 "-Xclang x86_64-unknown-linux-gnu",
             ];
             c.set_options(action_info, &options.join(" "))?;
-            let status = (c.amd_comgr_do_action)(e.action_compile_source_with_device_libs_to_bc, action_info, data_set_src, data_set_bc);
+            let status = (c.amd_comgr_do_action)(
+                e.action_compile_source_with_device_libs_to_bc,
+                action_info,
+                data_set_src,
+                data_set_bc,
+            );
             if status != 0 {
-                println!("{}", String::from_utf8_lossy(&c.get_data(data_set_bc, e.data_kind_log)?));
+                println!(
+                    "{}",
+                    String::from_utf8_lossy(&c.get_data(data_set_bc, e.data_kind_log)?)
+                );
                 return Err("compile failed".into());
             }
             c.set_options(action_info, "-O3 -mllvm -amdgpu-internalize-symbols")?;
-            c.check((c.amd_comgr_do_action)(e.action_codegen_bc_to_relocatable, action_info, data_set_bc, data_set_reloc))?;
+            c.check((c.amd_comgr_do_action)(
+                e.action_codegen_bc_to_relocatable,
+                action_info,
+                data_set_bc,
+                data_set_reloc,
+            ))?;
         }
 
         c.set_options(action_info, "")?;
-        c.check((c.amd_comgr_do_action)(e.action_link_relocatable_to_executable, action_info, data_set_reloc, data_set_exec))?;
+        c.check((c.amd_comgr_do_action)(
+            e.action_link_relocatable_to_executable,
+            action_info,
+            data_set_reloc,
+            data_set_exec,
+        ))?;
         let ret = c.get_data(data_set_exec, e.data_kind_executable)?;
         c.check((c.amd_comgr_release_data)(data_src))?;
         for x in [data_set_src, data_set_bc, data_set_reloc, data_set_exec] {
@@ -227,7 +287,10 @@ impl HIPCompiler {
         if let Err(emsg) = comgr() {
             panic!("AssertionError: comgr not available: {emsg}");
         }
-        HIPCompiler { arch: arch.to_string(), cachekey: format!("compile_hip_{arch}") }
+        HIPCompiler {
+            arch: arch.to_string(),
+            cachekey: format!("compile_hip_{arch}"),
+        }
     }
 }
 
@@ -236,6 +299,11 @@ impl Compiler for HIPCompiler {
         Some(&self.cachekey)
     }
     fn compile(&self, src: &str) -> Result<Vec<u8>, CompileError> {
-        compile_hip(src, &self.arch, src.split('\n').next().unwrap_or("").trim() == ".text").map_err(CompileError)
+        compile_hip(
+            src,
+            &self.arch,
+            src.split('\n').next().unwrap_or("").trim() == ".text",
+        )
+        .map_err(CompileError)
     }
 }

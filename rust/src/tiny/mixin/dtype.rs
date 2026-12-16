@@ -11,7 +11,10 @@ pub trait DTypeMixin: Clone + Sized {
 
     fn element_size(&self) -> usize {
         if dtypes::WEAKS.contains(&self.dtype()) {
-            panic!("RuntimeError: element_size requires a concrete dtype, got {}", self.dtype());
+            panic!(
+                "RuntimeError: element_size requires a concrete dtype, got {}",
+                self.dtype()
+            );
         }
         self.dtype().itemsize()
     }

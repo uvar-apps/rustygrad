@@ -63,7 +63,8 @@ impl Captures {
 impl std::ops::Index<&str> for Captures {
     type Output = UOp;
     fn index(&self, name: &str) -> &UOp {
-        self.get(name).unwrap_or_else(|| panic!("missing capture {name}"))
+        self.get(name)
+            .unwrap_or_else(|| panic!("missing capture {name}"))
     }
 }
 
@@ -127,12 +128,24 @@ impl UPat {
             PSrc::None => (USrc::None, 0, false),
             PSrc::Tuple(v) => {
                 let n = v.len();
-                (USrc::Tuple(v), if is_any { 0 } else { n }, !(is_any || allow_any_len))
+                (
+                    USrc::Tuple(v),
+                    if is_any { 0 } else { n },
+                    !(is_any || allow_any_len),
+                )
             }
             PSrc::List(v) => {
-                let perms = if v.iter().all(|x| Rc::ptr_eq(&x.0, &v[0].0)) { vec![v.clone()] } else { permutations(&v) };
+                let perms = if v.iter().all(|x| Rc::ptr_eq(&x.0, &v[0].0)) {
+                    vec![v.clone()]
+                } else {
+                    permutations(&v)
+                };
                 let n = v.len();
-                (USrc::Perms(v, perms), if is_any { 0 } else { n }, !(is_any || allow_any_len))
+                (
+                    USrc::Perms(v, perms),
+                    if is_any { 0 } else { n },
+                    !(is_any || allow_any_len),
+                )
             }
             PSrc::Repeat(p) => (USrc::Repeat(p), 0, false),
         };
@@ -173,10 +186,28 @@ impl UPat {
 
     /// `UPat(op, src=..., name=...)` with the common arguments.
     pub fn new(op: Ops) -> UPat {
-        UPat::build(Some(vec![op]), None, PSrc::None, None, None, false, None, false)
+        UPat::build(
+            Some(vec![op]),
+            None,
+            PSrc::None,
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     pub fn ops(ops: &[Ops]) -> UPat {
-        UPat::build(Some(ops.to_vec()), None, PSrc::None, None, None, false, None, false)
+        UPat::build(
+            Some(ops.to_vec()),
+            None,
+            PSrc::None,
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     pub fn opset(ops: OpSet) -> UPat {
         UPat::ops(&ops.iter().collect::<Vec<_>>())
@@ -193,7 +224,16 @@ impl UPat {
     fn rebuild(&self, f: impl FnOnce(&mut Parts)) -> UPat {
         let mut p = Parts::of(self);
         f(&mut p);
-        UPat::build(p.op, p.dtype, p.src, p.arg, p.name, p.allow_any_len, p.custom_early_reject, p.is_any)
+        UPat::build(
+            p.op,
+            p.dtype,
+            p.src,
+            p.arg,
+            p.name,
+            p.allow_any_len,
+            p.custom_early_reject,
+            p.is_any,
+        )
     }
     pub fn src(&self, src: Vec<UPat>) -> UPat {
         self.rebuild(|p| p.src = PSrc::Tuple(src))
@@ -234,41 +274,113 @@ impl UPat {
             Some(n) => self.named(n),
             None => self.clone(),
         };
-        UPat::any(vec![me, UPat::build(Some(vec![Ops::CAST]), None, PSrc::Tuple(vec![self.clone()]), None, name, false, None, false)])
+        UPat::any(vec![
+            me,
+            UPat::build(
+                Some(vec![Ops::CAST]),
+                None,
+                PSrc::Tuple(vec![self.clone()]),
+                None,
+                name,
+                false,
+                None,
+                false,
+            ),
+        ])
     }
     pub fn or_bitcasted(&self, name: Option<&'static str>) -> UPat {
         let me = match name {
             Some(n) => self.named(n),
             None => self.clone(),
         };
-        UPat::any(vec![me, UPat::build(Some(vec![Ops::BITCAST]), None, PSrc::Tuple(vec![self.clone()]), None, name, false, None, false)])
+        UPat::any(vec![
+            me,
+            UPat::build(
+                Some(vec![Ops::BITCAST]),
+                None,
+                PSrc::Tuple(vec![self.clone()]),
+                None,
+                name,
+                false,
+                None,
+                false,
+            ),
+        ])
     }
     pub fn or_after(&self, name: Option<&'static str>) -> UPat {
         let me = match name {
             Some(n) => self.named(n),
             None => self.clone(),
         };
-        UPat::any(vec![me, UPat::build(Some(vec![Ops::AFTER]), None, PSrc::Tuple(vec![self.clone()]), None, name, true, None, false)])
+        UPat::any(vec![
+            me,
+            UPat::build(
+                Some(vec![Ops::AFTER]),
+                None,
+                PSrc::Tuple(vec![self.clone()]),
+                None,
+                name,
+                true,
+                None,
+                false,
+            ),
+        ])
     }
     /// `cast(dtype)` with no dtype or a tuple of them: a CAST over this pattern. (A tuple never
     /// equals `(dtype,)`, so unlike [`DTypeMixin::cast`] this always wraps.)
     pub fn cast_to(&self, dts: Option<&[DType]>) -> UPat {
-        UPat::build(Some(vec![Ops::CAST]), dts.map(|d| d.to_vec()), PSrc::Tuple(vec![self.clone()]), None, None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::CAST]),
+            dts.map(|d| d.to_vec()),
+            PSrc::Tuple(vec![self.clone()]),
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     /// `bitcast()`: a BITCAST to any dtype.
     pub fn bitcast_any(&self) -> UPat {
-        UPat::build(Some(vec![Ops::BITCAST]), None, PSrc::Tuple(vec![self.clone()]), None, None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::BITCAST]),
+            None,
+            PSrc::Tuple(vec![self.clone()]),
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     /// `UPat.var(None, dtype)`: an unnamed pattern matching these dtypes.
     pub fn var_anon_dt(dtypes: &[DType]) -> UPat {
-        UPat::build(None, Some(dtypes.to_vec()), PSrc::None, None, None, false, None, false)
+        UPat::build(
+            None,
+            Some(dtypes.to_vec()),
+            PSrc::None,
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     /// `UPat.var(name, dtype)`
     pub fn var(name: &'static str) -> UPat {
         UPat::build(None, None, PSrc::None, None, Some(name), false, None, false)
     }
     pub fn var_dt(name: &'static str, dtypes: &[DType]) -> UPat {
-        UPat::build(None, Some(dtypes.to_vec()), PSrc::None, None, Some(name), false, None, false)
+        UPat::build(
+            None,
+            Some(dtypes.to_vec()),
+            PSrc::None,
+            None,
+            Some(name),
+            false,
+            None,
+            false,
+        )
     }
     /// `UPat.var()` without a name.
     pub fn var_anon() -> UPat {
@@ -276,20 +388,56 @@ impl UPat {
     }
     /// `UPat.cvar(name, dtype)`
     pub fn cvar(name: &'static str) -> UPat {
-        UPat::build(Some(vec![Ops::CONST]), None, PSrc::None, None, Some(name), false, None, false)
+        UPat::build(
+            Some(vec![Ops::CONST]),
+            None,
+            PSrc::None,
+            None,
+            Some(name),
+            false,
+            None,
+            false,
+        )
     }
     pub fn cvar_dt(name: &'static str, dtypes: &[DType]) -> UPat {
-        UPat::build(Some(vec![Ops::CONST]), Some(dtypes.to_vec()), PSrc::None, None, Some(name), false, None, false)
+        UPat::build(
+            Some(vec![Ops::CONST]),
+            Some(dtypes.to_vec()),
+            PSrc::None,
+            None,
+            Some(name),
+            false,
+            None,
+            false,
+        )
     }
     /// `UPat.cvar(arg=x)`: an unnamed CONST with this value.
     pub fn cvar_arg(arg: impl Into<Arg>) -> UPat {
         let arg = norm_arg(arg.into());
-        UPat::build(Some(vec![Ops::CONST]), None, PSrc::None, Some(arg), None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::CONST]),
+            None,
+            PSrc::None,
+            Some(arg),
+            None,
+            false,
+            None,
+            false,
+        )
     }
     /// `UPat.const(b, dtype)`
     pub fn konst(b: impl Into<Arg>, dtype: Option<&[DType]>) -> UPat {
         let arg = norm_arg(b.into());
-        UPat::build(Some(vec![Ops::CONST]), dtype.map(|d| d.to_vec()), PSrc::None, Some(arg), None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::CONST]),
+            dtype.map(|d| d.to_vec()),
+            PSrc::None,
+            Some(arg),
+            None,
+            false,
+            None,
+            false,
+        )
     }
 
     /// `f(op, **kwargs)`: a UPat with this one as its only src.
@@ -301,8 +449,21 @@ impl UPat {
     }
     /// `UPat.sink(*srcs)`
     pub fn sink(srcs: Vec<UPat>) -> UPat {
-        let src = if srcs.is_empty() { PSrc::None } else { PSrc::Tuple(srcs) };
-        UPat::build(Some(vec![Ops::SINK]), None, src, None, None, false, None, false)
+        let src = if srcs.is_empty() {
+            PSrc::None
+        } else {
+            PSrc::Tuple(srcs)
+        };
+        UPat::build(
+            Some(vec![Ops::SINK]),
+            None,
+            src,
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     pub fn index(&self, srcs: Vec<UPat>) -> UPat {
         let mut v = vec![self.clone()];
@@ -332,7 +493,16 @@ impl UPat {
     pub fn after(&self, srcs: Vec<UPat>) -> UPat {
         let mut v = vec![self.clone()];
         v.extend(srcs);
-        UPat::build(Some(vec![Ops::AFTER]), self.0.match_dtype.clone(), PSrc::Tuple(v), None, None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::AFTER]),
+            self.0.match_dtype.clone(),
+            PSrc::Tuple(v),
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     pub fn backedge(&self, l: &UPat, cond: &UPat) -> UPat {
         UPat::new(Ops::BACKEDGE).src(vec![self.clone(), l.clone(), cond.clone()])
@@ -345,15 +515,37 @@ impl UPat {
         });
         let mut v = vec![self.clone()];
         v.extend(srcs);
-        UPat::build(Some(vec![Ops::REDUCE]), self.0.match_dtype.clone(), PSrc::Tuple(v), arg, None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::REDUCE]),
+            self.0.match_dtype.clone(),
+            PSrc::Tuple(v),
+            arg,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     /// `broadcast()`: a STACK whose srcs are all this pattern.
     pub fn broadcast(&self) -> UPat {
-        UPat::build(Some(vec![Ops::STACK]), self.0.match_dtype.clone(), PSrc::Repeat(self.clone()), None, None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::STACK]),
+            self.0.match_dtype.clone(),
+            PSrc::Repeat(self.clone()),
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     /// The `dtype` property: the first match dtype, or void.
     pub fn dtype_prop(&self) -> DType {
-        self.0.match_dtype.as_ref().map(|d| d[0]).unwrap_or(DType::Void)
+        self.0
+            .match_dtype
+            .as_ref()
+            .map(|d| d[0])
+            .unwrap_or(DType::Void)
     }
 
     /// `UPat.match`: every set of captures under which `uop` matches.
@@ -362,7 +554,9 @@ impl UPat {
         let mut store = store;
         if p.op.as_ref().is_some_and(|ops| !ops.contains(&uop.op()))
             || p.name.is_some_and(|n| !store.bind(n, uop))
-            || p.match_dtype.as_ref().is_some_and(|d| !d.contains(&uop.dtype()))
+            || p.match_dtype
+                .as_ref()
+                .is_some_and(|d| !d.contains(&uop.dtype()))
             || p.arg.as_ref().is_some_and(|a| !a.py_eq(uop.arg()))
             || uop.src().len() < p.required_len
             || (p.strict_length && uop.src().len() != p.required_len)
@@ -370,8 +564,13 @@ impl UPat {
             return vec![];
         }
         if p.is_any {
-            let USrc::Tuple(alts) = &p.src else { unreachable!() };
-            return alts.iter().flat_map(|x| x.match_(uop, store.clone())).collect();
+            let USrc::Tuple(alts) = &p.src else {
+                unreachable!()
+            };
+            return alts
+                .iter()
+                .flat_map(|x| x.match_(uop, store.clone()))
+                .collect();
         }
         let run = |vp: &mut dyn Iterator<Item = &UPat>, res: &mut Vec<Captures>| {
             let mut stores = vec![store.clone()];
@@ -426,8 +625,14 @@ impl UPat {
         }
         match &p.src {
             USrc::None => {}
-            USrc::Tuple(v) => parts.push(format!("src=({})", v.iter().map(UPat::describe).collect::<Vec<_>>().join(", "))),
-            USrc::Perms(v, _) => parts.push(format!("src=[{}]", v.iter().map(UPat::describe).collect::<Vec<_>>().join(", "))),
+            USrc::Tuple(v) => parts.push(format!(
+                "src=({})",
+                v.iter().map(UPat::describe).collect::<Vec<_>>().join(", ")
+            )),
+            USrc::Perms(v, _) => parts.push(format!(
+                "src=[{}]",
+                v.iter().map(UPat::describe).collect::<Vec<_>>().join(", ")
+            )),
             USrc::Repeat(r) => parts.push(format!("src=*{}", r.describe())),
         }
         format!("UPat({})", parts.join(" "))
@@ -443,10 +648,28 @@ impl DTypeMixin for UPat {
         if self.0.match_dtype.as_deref() == Some(&[dtype][..]) {
             return self.clone();
         }
-        UPat::build(Some(vec![Ops::CAST]), Some(vec![dtype]), PSrc::Tuple(vec![self.clone()]), None, None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::CAST]),
+            Some(vec![dtype]),
+            PSrc::Tuple(vec![self.clone()]),
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
     fn bitcast(&self, dtype: DType) -> UPat {
-        UPat::build(Some(vec![Ops::BITCAST]), Some(vec![dtype]), PSrc::Tuple(vec![self.clone()]), None, None, false, None, false)
+        UPat::build(
+            Some(vec![Ops::BITCAST]),
+            Some(vec![dtype]),
+            PSrc::Tuple(vec![self.clone()]),
+            None,
+            None,
+            false,
+            None,
+            false,
+        )
     }
 }
 
@@ -456,8 +679,16 @@ impl ElementwiseMixin for UPat {
     fn alu(&self, op: Ops, src: &[UPat]) -> UPat {
         let mut asrc = vec![self.clone()];
         asrc.extend_from_slice(src);
-        let dtype = if group::COMPARISON.contains(op) { Some(vec![DType::Bool]) } else { asrc.last().unwrap().0.match_dtype.clone() };
-        let src = if group::COMMUTATIVE.contains(op) { PSrc::List(asrc) } else { PSrc::Tuple(asrc) };
+        let dtype = if group::COMPARISON.contains(op) {
+            Some(vec![DType::Bool])
+        } else {
+            asrc.last().unwrap().0.match_dtype.clone()
+        };
+        let src = if group::COMMUTATIVE.contains(op) {
+            PSrc::List(asrc)
+        } else {
+            PSrc::Tuple(asrc)
+        };
         UPat::build(Some(vec![op]), dtype, src, None, None, false, None, false)
     }
     fn ufix(&self, x: Operand<UPat>) -> UPat {
@@ -469,7 +700,11 @@ impl ElementwiseMixin for UPat {
     /// `UPat._broadcasted`: no dtype promotion.
     fn broadcasted(&self, y: Operand<UPat>, reverse: bool) -> (UPat, UPat) {
         let y = self.ufix(y);
-        if reverse { (y, self.clone()) } else { (self.clone(), y) }
+        if reverse {
+            (y, self.clone())
+        } else {
+            (self.clone(), y)
+        }
     }
     fn const_like(&self, _b: Const) -> UPat {
         panic!("NotImplementedError: UPat has no const_like")
@@ -483,7 +718,7 @@ impl ElementwiseMixin for UPat {
     }
     /// `UPat.mod`: a MOD pattern.
     fn mod_r(&self, x: Operand<UPat>, reverse: bool) -> UPat {
-        self.binop(Ops::MOD, x.into(), reverse)
+        self.binop(Ops::MOD, x, reverse)
     }
 }
 
@@ -576,10 +811,16 @@ pub struct PatternMatcher {
 
 /// One rule: a pattern and its rewrite.
 #[track_caller]
-pub fn rule<R: Into<RW>>(pat: UPat, f: impl Fn(&Captures, &mut dyn Any) -> R + 'static) -> (UPat, RewriteFn) {
+pub fn rule<R: Into<RW>>(
+    pat: UPat,
+    f: impl Fn(&Captures, &mut dyn Any) -> R + 'static,
+) -> (UPat, RewriteFn) {
     #[cfg(test)]
     register_rule(&pat, std::panic::Location::caller());
-    (pat, Rc::new(move |c: &Captures, ctx: &mut dyn Any| f(c, ctx).into()))
+    (
+        pat,
+        Rc::new(move |c: &Captures, ctx: &mut dyn Any| f(c, ctx).into()),
+    )
 }
 
 impl PatternMatcher {
@@ -587,12 +828,19 @@ impl PatternMatcher {
         let mut pdict: Vec<Vec<Rc<Entry>>> = (0..=Ops::ALL.len()).map(|_| vec![]).collect();
         for (p, fxn) in &patterns {
             let ops = p.0.op.as_ref().expect("PatternMatcher patterns need an op");
-            let e = Rc::new(Entry { pat: p.clone(), fxn: fxn.clone(), early_reject: p.0.early_reject });
+            let e = Rc::new(Entry {
+                pat: p.clone(),
+                fxn: fxn.clone(),
+                early_reject: p.0.early_reject,
+            });
             for o in ops {
                 pdict[o.value() as usize].push(e.clone());
             }
         }
-        PatternMatcher { patterns: Rc::new(patterns), pdict: Rc::new(pdict) }
+        PatternMatcher {
+            patterns: Rc::new(patterns),
+            pdict: Rc::new(pdict),
+        }
     }
     pub fn patterns(&self) -> &[(UPat, RewriteFn)] {
         &self.patterns
@@ -688,7 +936,12 @@ pub(crate) fn reset_hits() {
 /// Test-only: how often this pattern rewrote since the last reset.
 #[cfg(test)]
 pub(crate) fn hits(p: &UPat) -> usize {
-    HITS.with(|h| h.borrow().get(&(Rc::as_ptr(&p.0) as usize)).copied().unwrap_or(0))
+    HITS.with(|h| {
+        h.borrow()
+            .get(&(Rc::as_ptr(&p.0) as usize))
+            .copied()
+            .unwrap_or(0)
+    })
 }
 
 /// A `PatternMatcher` whose rules return strings (the renderers' `string_rewrite`, `uop/render.py`).
@@ -702,7 +955,9 @@ pub type StrRule<C> = (UPat, Rc<dyn Fn(&Captures, &C) -> Option<String>>);
 
 impl<C> Clone for StrMatcher<C> {
     fn clone(&self) -> Self {
-        StrMatcher { pats: self.pats.clone() }
+        StrMatcher {
+            pats: self.pats.clone(),
+        }
     }
 }
 
@@ -712,7 +967,9 @@ impl<C> StrMatcher<C> {
     }
     /// `self + other`
     pub fn plus(&self, o: &StrMatcher<C>) -> StrMatcher<C> {
-        StrMatcher { pats: self.pats.iter().chain(o.pats.iter()).cloned().collect() }
+        StrMatcher {
+            pats: self.pats.iter().chain(o.pats.iter()).cloned().collect(),
+        }
     }
     pub fn rewrite(&self, uop: &UOp, ctx: &C) -> Option<String> {
         for (p, f) in &self.pats {
@@ -805,8 +1062,16 @@ impl RewriteContext<'_> {
             } else {
                 let skip = self.body_skip(&n);
                 let mut new_src: Vec<UOp> = n.src()[..skip].to_vec();
-                new_src.extend(n.src()[skip..].iter().map(|x| self.replace.get(x).unwrap_or(x).clone()));
-                let mut new_n = if new_src.as_slice() != n.src() { UOp::new(n.op(), new_src, n.arg().clone()) } else { n.clone() };
+                new_src.extend(
+                    n.src()[skip..]
+                        .iter()
+                        .map(|x| self.replace.get(x).unwrap_or(x).clone()),
+                );
+                let mut new_n = if new_src.as_slice() != n.src() {
+                    UOp::new(n.op(), new_src, n.arg().clone())
+                } else {
+                    n.clone()
+                };
                 if self.pm.is_some()
                     && let Some(r) = self.pm_rewrite(&new_n)
                 {
@@ -881,7 +1146,11 @@ impl RewriteContext<'_> {
                         match self.replace.get(x) {
                             Some(rx) => tmp.push(rx.clone()),
                             None => {
-                                waitlist.entry(x.clone()).or_default().push((n.clone(), 1, new_n.clone()));
+                                waitlist.entry(x.clone()).or_default().push((
+                                    n.clone(),
+                                    1,
+                                    new_n.clone(),
+                                ));
                                 waiting = true;
                                 break;
                             }
@@ -891,7 +1160,11 @@ impl RewriteContext<'_> {
                         continue;
                     }
                     let new_src_n = if tmp.as_slice() == new_n.src() {
-                        match if self.pm.is_none() { None } else { self.pm_rewrite(&new_n) } {
+                        match if self.pm.is_none() {
+                            None
+                        } else {
+                            self.pm_rewrite(&new_n)
+                        } {
                             None => {
                                 self.replace.insert(n.clone(), new_n);
                                 if let Some(w) = waitlist.remove(&n) {
@@ -908,7 +1181,10 @@ impl RewriteContext<'_> {
                     stack.push((new_src_n.clone(), 0, new_src_n));
                 }
                 _ => match self.replace.get(&new_n).cloned() {
-                    None => waitlist.entry(new_n.clone()).or_default().push((n, 2, new_n)),
+                    None => waitlist
+                        .entry(new_n.clone())
+                        .or_default()
+                        .push((n, 2, new_n)),
                     Some(r) => {
                         self.replace.insert(n.clone(), r);
                         if let Some(w) = waitlist.remove(&n) {
@@ -940,7 +1216,14 @@ pub struct Rewrite<'a> {
 
 impl<'a> Rewrite<'a> {
     pub fn new(pm: &'a PatternMatcher) -> Self {
-        Rewrite { pm, bottom_up: false, bpm: None, walk: false, enter_calls: false, name: None }
+        Rewrite {
+            pm,
+            bottom_up: false,
+            bpm: None,
+            walk: false,
+            enter_calls: false,
+            name: None,
+        }
     }
     pub fn bottom_up(mut self) -> Self {
         self.bottom_up = true;
@@ -965,18 +1248,32 @@ impl<'a> Rewrite<'a> {
     pub fn run(&self, sink: &UOp, ctx: &mut dyn Any) -> UOp {
         let mut rc = RewriteContext {
             pm: if self.bottom_up { None } else { Some(self.pm) },
-            bpm: if self.bottom_up { Some(self.pm) } else { self.bpm },
+            bpm: if self.bottom_up {
+                Some(self.pm)
+            } else {
+                self.bpm
+            },
             bpm_cache: HashMap::new(),
             ctx,
             replace: HashMap::new(),
             enter_calls: self.enter_calls,
         };
-        if self.walk { rc.walk_rewrite(sink) } else { rc.unified_rewrite(sink) }
+        if self.walk {
+            rc.walk_rewrite(sink)
+        } else {
+            rc.unified_rewrite(sink)
+        }
     }
 }
 
 /// `graph_rewrite(sink, pm, ctx, bottom_up, name)` for the common cases.
-pub fn graph_rewrite(sink: &UOp, pm: &PatternMatcher, ctx: Option<&mut dyn Any>, bottom_up: bool, name: Option<&str>) -> UOp {
+pub fn graph_rewrite(
+    sink: &UOp,
+    pm: &PatternMatcher,
+    ctx: Option<&mut dyn Any>,
+    bottom_up: bool,
+    name: Option<&str>,
+) -> UOp {
     let mut unit = ();
     let ctx: &mut dyn Any = match ctx {
         Some(c) => c,
@@ -1011,8 +1308,18 @@ pub fn substitute_pm() -> PatternMatcher {
 
 /// `substitute(dvars, extra_pm=...)`: the rewrite with `pm`, which the caller built once as
 /// `extra_pm + _substitute` (tinygrad caches `PatternMatcher.__add__`).
-pub fn substitute_using(u: &UOp, dvars: &HashMap<UOp, UOp>, pm: &PatternMatcher, name: Option<&str>, walk: bool) -> UOp {
-    let mut dvars: HashMap<UOp, UOp> = dvars.iter().filter(|(k, v)| k != v).map(|(k, v)| (k.clone(), v.clone())).collect();
+pub fn substitute_using(
+    u: &UOp,
+    dvars: &HashMap<UOp, UOp>,
+    pm: &PatternMatcher,
+    name: Option<&str>,
+    walk: bool,
+) -> UOp {
+    let mut dvars: HashMap<UOp, UOp> = dvars
+        .iter()
+        .filter(|(k, v)| k != v)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     if dvars.is_empty() {
         return u.clone();
     }
@@ -1024,23 +1331,42 @@ pub fn substitute_using(u: &UOp, dvars: &HashMap<UOp, UOp>, pm: &PatternMatcher,
 
 /// `pm_flatten_linear`: inline a LINEAR nested in a LINEAR.
 pub fn pm_flatten_linear() -> PatternMatcher {
-    PatternMatcher::new(vec![rule(UPat::new(Ops::LINEAR).early_reject(OpSet::of(&[Ops::LINEAR])).named("lin"), |m, _| {
-        let lin = &m["lin"];
-        let src: Vec<UOp> =
-            lin.src().iter().flat_map(|c| if c.op() == Ops::LINEAR { c.src().to_vec() } else { vec![c.clone()] }).collect();
-        lin.with_src(src)
-    })])
+    PatternMatcher::new(vec![rule(
+        UPat::new(Ops::LINEAR)
+            .early_reject(OpSet::of(&[Ops::LINEAR]))
+            .named("lin"),
+        |m, _| {
+            let lin = &m["lin"];
+            let src: Vec<UOp> = lin
+                .src()
+                .iter()
+                .flat_map(|c| {
+                    if c.op() == Ops::LINEAR {
+                        c.src().to_vec()
+                    } else {
+                        vec![c.clone()]
+                    }
+                })
+                .collect();
+            lin.with_src(src)
+        },
+    )])
 }
 
 /// `pm_drop_after`
 pub fn pm_drop_after() -> PatternMatcher {
-    PatternMatcher::new(vec![rule(UPat::new(Ops::AFTER).named("a"), |m, _| m["a"].src()[0].clone())])
+    PatternMatcher::new(vec![rule(UPat::new(Ops::AFTER).named("a"), |m, _| {
+        m["a"].src()[0].clone()
+    })])
 }
 
 /// `resolve_returned_after`
 pub fn resolve_returned_after(r: &UOp, t: &UOp) -> Option<UOp> {
-    let stores: Vec<&UOp> =
-        t.src().iter().filter(|st| st.op() == Ops::STORE && st.src()[0].unsharded_base() == r.unsharded_base()).collect();
+    let stores: Vec<&UOp> = t
+        .src()
+        .iter()
+        .filter(|st| st.op() == Ops::STORE && st.src()[0].unsharded_base() == r.unsharded_base())
+        .collect();
     if stores.len() != 1 {
         return None;
     }
@@ -1079,7 +1405,17 @@ mod tests {
     #[test]
     fn permutations_follow_itertools() {
         let p = permutations(&[1, 2, 3]);
-        assert_eq!(p, vec![vec![1, 2, 3], vec![1, 3, 2], vec![2, 1, 3], vec![2, 3, 1], vec![3, 1, 2], vec![3, 2, 1]]);
+        assert_eq!(
+            p,
+            vec![
+                vec![1, 2, 3],
+                vec![1, 3, 2],
+                vec![2, 1, 3],
+                vec![2, 3, 1],
+                vec![3, 1, 2],
+                vec![3, 2, 1]
+            ]
+        );
     }
 
     #[test]
@@ -1095,7 +1431,10 @@ mod tests {
         assert_eq!(graph_rewrite(&sum, &pm, None, false, None), x);
         let nested = UOp::new(Ops::MUL, vec![sum.clone(), sum.clone()], Arg::None);
         let out = graph_rewrite(&nested, &pm, None, false, None);
-        assert_eq!(out, UOp::new(Ops::MUL, vec![x.clone(), x.clone()], Arg::None));
+        assert_eq!(
+            out,
+            UOp::new(Ops::MUL, vec![x.clone(), x.clone()], Arg::None)
+        );
         // a named capture must bind the same node everywhere
         // a tuple src is strict about the number of srcs unless allow_any_len
         let two = UPat::new(Ops::STACK).src(vec![UPat::var("a"), UPat::var("b")]);
@@ -1103,7 +1442,10 @@ mod tests {
         let s2 = UOp::stack(vec![x.clone(), x.clone()]);
         assert!(two.match_(&s3, Captures::default()).is_empty());
         assert_eq!(two.match_(&s2, Captures::default()).len(), 1);
-        assert_eq!(two.allow_any_len().match_(&s3, Captures::default()).len(), 1);
+        assert_eq!(
+            two.allow_any_len().match_(&s3, Captures::default()).len(),
+            1
+        );
         let same = UPat::new(Ops::MUL).src(vec![UPat::var("a"), UPat::var("a")]);
         assert_eq!(same.match_(&out, Captures::default()).len(), 1);
         let diff = UOp::new(Ops::MUL, vec![x.clone(), zero.clone()], Arg::None);
@@ -1111,6 +1453,9 @@ mod tests {
         // substitute
         let y = UOp::variable("y", Const::Int(0), Const::Int(10), DType::WeakInt);
         let sub = out.substitute(&HashMap::from([(x.clone(), y.clone())]), None, false);
-        assert_eq!(sub, UOp::new(Ops::MUL, vec![y.clone(), y.clone()], Arg::None));
+        assert_eq!(
+            sub,
+            UOp::new(Ops::MUL, vec![y.clone(), y.clone()], Arg::None)
+        );
     }
 }

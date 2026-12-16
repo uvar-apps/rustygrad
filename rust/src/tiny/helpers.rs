@@ -34,7 +34,11 @@ pub fn cmod(x: i128, y: i128) -> i128 {
 
 /// Python floor division; 0 when dividing by zero.
 pub fn floordiv(x: i128, y: i128) -> i128 {
-    if y == 0 { 0 } else { x.div_euclid(y) - if y < 0 && x.rem_euclid(y) != 0 { 1 } else { 0 } }
+    if y == 0 {
+        0
+    } else {
+        x.div_euclid(y) - if y < 0 && x.rem_euclid(y) != 0 { 1 } else { 0 }
+    }
 }
 
 pub fn floormod(x: i128, y: i128) -> i128 {
@@ -50,7 +54,11 @@ pub fn round_up(num: i128, amt: i128) -> i128 {
 }
 
 pub fn next_power2(x: u64) -> u64 {
-    if x == 0 { 1 } else { 1 << (64 - (x - 1).leading_zeros()) }
+    if x == 0 {
+        1
+    } else {
+        1 << (64 - (x - 1).leading_zeros())
+    }
 }
 
 /// Python's `int.bit_length()`.
@@ -99,7 +107,13 @@ pub fn ansilen(s: &str) -> usize {
 pub fn to_function_name(s: &str) -> String {
     ansistrip(s)
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_string() } else { format!("{:02X}", c as u32) })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_string()
+            } else {
+                format!("{:02X}", c as u32)
+            }
+        })
         .collect()
 }
 
@@ -109,7 +123,12 @@ pub fn is_image_shape(shape: &[i128]) -> bool {
 
 /// `is_disk_device`.
 pub fn is_disk_device(device: &[String]) -> bool {
-    device.iter().any(|d| matches!(d.split(':').next().unwrap_or("").to_uppercase().as_str(), "DISK" | "NVME"))
+    device.iter().any(|d| {
+        matches!(
+            d.split(':').next().unwrap_or("").to_uppercase().as_str(),
+            "DISK" | "NVME"
+        )
+    })
 }
 
 /// `canonicalize_device_name`: upper-case the backend name and drop a trailing `:0`.
@@ -124,7 +143,10 @@ pub fn canonicalize_device_name(device: &str) -> String {
 
 /// `getenv(key, default)` for ints (Python: `int(os.getenv(key, default))`).
 pub fn getenv_int(key: &str, default: i64) -> i64 {
-    std::env::var(key).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default)
 }
 
 pub fn getenv_str(key: &str, default: &str) -> String {
@@ -171,10 +193,16 @@ enum CValConst {
 
 impl ContextVar {
     pub const fn int(key: &'static str, default: i64) -> Self {
-        ContextVar { key, default: CValConst::Int(default) }
+        ContextVar {
+            key,
+            default: CValConst::Int(default),
+        }
     }
     pub const fn str(key: &'static str, default: &'static str) -> Self {
-        ContextVar { key, default: CValConst::Str(default) }
+        ContextVar {
+            key,
+            default: CValConst::Str(default),
+        }
     }
     pub fn get(&self) -> CVal {
         let mut r = registry().lock().unwrap();
@@ -250,19 +278,32 @@ pub static REWRITE_STACK_LIMIT: ContextVar = ContextVar::int("REWRITE_STACK_LIMI
 
 /// `colored`: ANSI color names and `#rrggbb`.
 pub fn colored(st: &str, color: Option<&str>, background: bool) -> String {
-    let Some(color) = color else { return st.to_string() };
+    let Some(color) = color else {
+        return st.to_string();
+    };
     if NO_COLOR.on() {
         return st.to_string();
     }
     if let Some(hex) = color.strip_prefix('#') {
         let c = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0);
-        return format!("\u{1b}[{};2;{};{};{}m{st}\u{1b}[0m", if background { 48 } else { 38 }, c(0), c(2), c(4));
+        return format!(
+            "\u{1b}[{};2;{};{};{}m{st}\u{1b}[0m",
+            if background { 48 } else { 38 },
+            c(0),
+            c(2),
+            c(4)
+        );
     }
-    let colors = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+    let colors = [
+        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    ];
     let lower = color.to_lowercase();
     let idx = colors.iter().position(|c| *c == lower).unwrap_or(7) as u32;
     let bright = if color.to_uppercase() == color { 60 } else { 0 };
-    format!("\u{1b}[{}m{st}\u{1b}[0m", 10 * background as u32 + bright + 30 + idx)
+    format!(
+        "\u{1b}[{}m{st}\u{1b}[0m",
+        10 * background as u32 + bright + 30 + idx
+    )
 }
 
 #[cfg(test)]
@@ -271,13 +312,32 @@ mod tests {
 
     #[test]
     fn int_set_order_matches_cpython() {
-        assert_eq!(py_int_set_order(&[2, 3, 6, 12, 4, 8, 16, 24, 1000, 9, 17]), vec![2, 3, 4, 6, 8, 1000, 9, 12, 16, 17, 24]);
+        assert_eq!(
+            py_int_set_order(&[2, 3, 6, 12, 4, 8, 16, 24, 1000, 9, 17]),
+            vec![2, 3, 4, 6, 8, 1000, 9, 12, 16, 17, 24]
+        );
         assert_eq!(py_int_set_order(&[8, 2, 4]), vec![8, 2, 4]);
         assert_eq!(py_int_set_order(&[4, 2, 8, 16]), vec![8, 16, 2, 4]);
-        assert_eq!(py_int_set_order(&[3, 11, 19, 27, 35, 43, 51, 59, 67]), vec![3, 35, 67, 59, 11, 43, 19, 51, 27]);
-        assert_eq!(py_int_set_order(&[1, 9, 17, 25, 33, 41, 49, 57, 65, 73, 81, 89, 97]), vec![89, 1, 33, 65, 97, 9, 41, 73, 17, 49, 81, 25, 57]);
-        assert_eq!(py_int_set_order(&[64, 32, 16, 8, 4, 2]), vec![64, 32, 2, 4, 8, 16]);
-        assert_eq!(py_int_set_order(&[5, 13, 21, 29, 37, 45, 53, 61, 69, 77, 85, 93, 101, 109, 117, 125, 133]), vec![37, 5, 69, 101, 133, 13, 45, 77, 109, 61, 93, 21, 53, 85, 117, 125, 29]);
+        assert_eq!(
+            py_int_set_order(&[3, 11, 19, 27, 35, 43, 51, 59, 67]),
+            vec![3, 35, 67, 59, 11, 43, 19, 51, 27]
+        );
+        assert_eq!(
+            py_int_set_order(&[1, 9, 17, 25, 33, 41, 49, 57, 65, 73, 81, 89, 97]),
+            vec![89, 1, 33, 65, 97, 9, 41, 73, 17, 49, 81, 25, 57]
+        );
+        assert_eq!(
+            py_int_set_order(&[64, 32, 16, 8, 4, 2]),
+            vec![64, 32, 2, 4, 8, 16]
+        );
+        assert_eq!(
+            py_int_set_order(&[
+                5, 13, 21, 29, 37, 45, 53, 61, 69, 77, 85, 93, 101, 109, 117, 125, 133
+            ]),
+            vec![
+                37, 5, 69, 101, 133, 13, 45, 77, 109, 61, 93, 21, 53, 85, 117, 125, 29
+            ]
+        );
     }
 
     #[test]
@@ -337,7 +397,11 @@ pub fn py_int_set_order(values: &[i128]) -> Vec<i128> {
                 }
             }
             perturb >>= PERTURB_SHIFT;
-            i = (i.wrapping_mul(5).wrapping_add(1).wrapping_add(perturb as usize)) & mask;
+            i = (i
+                .wrapping_mul(5)
+                .wrapping_add(1)
+                .wrapping_add(perturb as usize))
+                & mask;
         }
     }
     let mut table: Vec<Option<i128>> = vec![None; 8];
@@ -348,7 +412,11 @@ pub fn py_int_set_order(values: &[i128]) -> Vec<i128> {
         let (mut perturb, mut i) = (h, (h as usize) & mask);
         let mut found = false;
         'probe: loop {
-            let probes = if i + LINEAR_PROBES <= mask { LINEAR_PROBES } else { 0 };
+            let probes = if i + LINEAR_PROBES <= mask {
+                LINEAR_PROBES
+            } else {
+                0
+            };
             for j in 0..=probes {
                 match table[i + j] {
                     None => {
@@ -363,7 +431,11 @@ pub fn py_int_set_order(values: &[i128]) -> Vec<i128> {
                 }
             }
             perturb >>= PERTURB_SHIFT;
-            i = (i.wrapping_mul(5).wrapping_add(1).wrapping_add(perturb as usize)) & mask;
+            i = (i
+                .wrapping_mul(5)
+                .wrapping_add(1)
+                .wrapping_add(perturb as usize))
+                & mask;
         }
         if found {
             continue;
@@ -408,14 +480,30 @@ impl Target {
             1 => (String::new(), String::new(), s),
             _ => panic!("RuntimeError: too many '+' in target string: {s:?}"),
         };
-        let parts: Vec<String> = s.split(':').enumerate().map(|(i, x)| if i < 2 { x.to_uppercase() } else { x.to_string() }).collect();
+        let parts: Vec<String> = s
+            .split(':')
+            .enumerate()
+            .map(|(i, x)| {
+                if i < 2 {
+                    x.to_uppercase()
+                } else {
+                    x.to_string()
+                }
+            })
+            .collect();
         let (device, renderer, arch) = match parts.as_slice() {
             [d, r, a] => (d.clone(), r.clone(), a.clone()),
             [d, r] => (d.clone(), r.clone(), String::new()),
             [d] => (d.clone(), String::new(), String::new()),
             _ => panic!("RuntimeError: too many ':' in target string: {s:?}"),
         };
-        Target { device, renderer, arch, interface: iface, indices }
+        Target {
+            device,
+            renderer,
+            arch,
+            interface: iface,
+            indices,
+        }
     }
 }
 
@@ -431,7 +519,11 @@ impl std::fmt::Display for Target {
         let strip = |v: [&str; 3]| v.join(":").trim_end_matches(':').to_string();
         let fst = strip([&self.interface, &self.indices, ""]);
         let snd = strip([&self.device, &self.renderer, &self.arch]);
-        if fst.is_empty() { write!(f, "{snd}") } else { write!(f, "{fst}+{snd}") }
+        if fst.is_empty() {
+            write!(f, "{snd}")
+        } else {
+            write!(f, "{fst}+{snd}")
+        }
     }
 }
 
@@ -449,7 +541,11 @@ fn is_balanced(s: &str) -> bool {
 
 /// `strip_parens(fst)`: one pair of enclosing parentheses removed, if they enclose it all.
 pub fn strip_parens(fst: &str) -> String {
-    if fst.starts_with('(') && fst.ends_with(')') && fst.len() >= 2 && is_balanced(&fst[1..fst.len() - 1]) {
+    if fst.starts_with('(')
+        && fst.ends_with(')')
+        && fst.len() >= 2
+        && is_balanced(&fst[1..fst.len() - 1])
+    {
         fst[1..fst.len() - 1].to_string()
     } else {
         fst.to_string()

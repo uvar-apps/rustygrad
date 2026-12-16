@@ -28,7 +28,13 @@ thread_local! {
 
 /// `beam_search(s, amt, allow_test_size)`
 pub fn beam_search<'r>(s: &Scheduler<'r>, amt: i64, allow_test_size: bool) -> Scheduler<'r> {
-    let key = BeamKey { ast: &s.ast, amt, allow_test_size, device: &s.ren.target.device, suffix: s.ren.suffix };
+    let key = BeamKey {
+        ast: &s.ast,
+        amt,
+        allow_test_size,
+        device: &s.ren.target.device,
+        suffix: s.ren.suffix,
+    };
     let val = if !IGNORE_BEAM_CACHE.on() && CACHELEVEL.value() >= 1 {
         BEAM_CACHE.with(|c| c.borrow().as_ref().and_then(|f| f(&key)))
     } else {

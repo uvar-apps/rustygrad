@@ -55,7 +55,11 @@ pub trait ElementwiseMixin: DTypeMixin {
         self.alu(Ops::CONTIGUOUS_BACKWARD, &[])
     }
     fn neg(&self) -> Self {
-        if self.dtype() == DType::Bool { self.logical_not() } else { self.mul(-1) }
+        if self.dtype() == DType::Bool {
+            self.logical_not()
+        } else {
+            self.mul(-1)
+        }
     }
     fn add(&self, x: impl Into<Operand<Self>>) -> Self {
         self.binop(Ops::ADD, x.into(), false)
@@ -85,7 +89,11 @@ pub trait ElementwiseMixin: DTypeMixin {
         if dt == DType::Bool {
             return self.logical_not();
         }
-        if dtypes::is_unsigned(dt) { self.bitwise_xor(dt.max_value()) } else { self.bitwise_xor(-1) }
+        if dtypes::is_unsigned(dt) {
+            self.bitwise_xor(dt.max_value())
+        } else {
+            self.bitwise_xor(-1)
+        }
     }
     fn bitwise_and(&self, x: impl Into<Operand<Self>>) -> Self {
         self.binop(Ops::AND, x.into(), false)
@@ -111,7 +119,10 @@ pub trait ElementwiseMixin: DTypeMixin {
         if dtypes::is_int(a.dtype()) && dtypes::is_int(b.dtype()) {
             return a.alu(Ops::MOD, &[b]);
         }
-        a.sub(&a.div_r(Operand::T(b.clone()), false, Rounding::Floor).mul(&b))
+        a.sub(
+            &a.div_r(Operand::T(b.clone()), false, Rounding::Floor)
+                .mul(&b),
+        )
     }
     fn mod_(&self, x: impl Into<Operand<Self>>) -> Self {
         self.mod_r(x.into(), false)
@@ -121,7 +132,10 @@ pub trait ElementwiseMixin: DTypeMixin {
         if dtypes::is_int(a.dtype()) && dtypes::is_int(b.dtype()) {
             return a.alu(Ops::TRUNCMOD, &[b]);
         }
-        a.sub(&a.div_r(Operand::T(b.clone()), false, Rounding::Trunc).mul(&b))
+        a.sub(
+            &a.div_r(Operand::T(b.clone()), false, Rounding::Trunc)
+                .mul(&b),
+        )
     }
     /// `div(x, reverse, rounding_mode)`
     fn div_r(&self, x: Operand<Self>, reverse: bool, rounding: Rounding) -> Self {
@@ -205,12 +219,16 @@ pub trait ElementwiseMixin: DTypeMixin {
         }
         // the int inverse is done in Python ints, since a const has a weak dtype without width
         let k = dt.konst(dt.min_value().py_add(dt.max_value()));
-        t.bitwise_xor(k).alu(Ops::MAX, &[x.bitwise_xor(k)]).bitwise_xor(k)
+        t.bitwise_xor(k)
+            .alu(Ops::MAX, &[x.bitwise_xor(k)])
+            .bitwise_xor(k)
     }
     fn copysign(&self, other: impl Into<Operand<Self>>) -> Self {
         let (a, b) = self.broadcasted(other.into(), false);
         let mag = a.abs();
-        b.lt(0).bitwise_or(&b.reciprocal().lt(0)).where_(&mag.neg(), &mag)
+        b.lt(0)
+            .bitwise_or(&b.reciprocal().lt(0))
+            .where_(&mag.neg(), &mag)
     }
     fn logaddexp(&self, other: impl Into<Operand<Self>>) -> Self {
         let (a, b) = self.broadcasted(other.into(), false);
@@ -243,11 +261,17 @@ pub trait ElementwiseMixin: DTypeMixin {
     }
     fn cos(&self) -> Self {
         let s = self.cast(least_upper_float(self.dtype()));
-        s.cast(least_upper_dtype(&[s.dtype(), DType::F32])).sub_rev(PI / 2.0).sin().cast(s.dtype())
+        s.cast(least_upper_dtype(&[s.dtype(), DType::F32]))
+            .sub_rev(PI / 2.0)
+            .sin()
+            .cast(s.dtype())
     }
     fn exp(&self) -> Self {
         let s = self.cast(least_upper_float(self.dtype()));
-        s.cast(least_upper_dtype(&[s.dtype(), DType::F32])).mul(1.0 / LN_2).exp2().cast(s.dtype())
+        s.cast(least_upper_dtype(&[s.dtype(), DType::F32]))
+            .mul(1.0 / LN_2)
+            .exp2()
+            .cast(s.dtype())
     }
     fn log2(&self) -> Self {
         self.alu(Ops::LOG2, &[])
@@ -258,7 +282,10 @@ pub trait ElementwiseMixin: DTypeMixin {
     fn pow_r(&self, x: Operand<Self>, reverse: bool) -> Self {
         let neg_int = matches!(x, Operand::C(Const::Int(i)) if i < 0);
         let (base, exponent) = self.broadcasted(x, reverse);
-        if !reverse && neg_int && !dtypes::is_float(least_upper_dtype(&[base.dtype(), exponent.dtype()])) {
+        if !reverse
+            && neg_int
+            && !dtypes::is_float(least_upper_dtype(&[base.dtype(), exponent.dtype()]))
+        {
             panic!("RuntimeError: integers to negative integer powers are not allowed");
         }
         base.alu(Ops::POW, &[exponent])
@@ -292,18 +319,40 @@ pub trait ElementwiseMixin: DTypeMixin {
         self.ne_(self)
     }
     fn isinf(&self, detect_positive: bool, detect_negative: bool) -> Self {
-        self.eq_(f64::INFINITY).mul(detect_positive).add(&self.eq_(f64::NEG_INFINITY).mul(detect_negative))
+        self.eq_(f64::INFINITY)
+            .mul(detect_positive)
+            .add(&self.eq_(f64::NEG_INFINITY).mul(detect_negative))
     }
     fn isfinite(&self) -> Self {
-        self.isinf(true, true).bitwise_or(&self.isnan()).logical_not()
+        self.isinf(true, true)
+            .bitwise_or(&self.isnan())
+            .logical_not()
     }
-    fn isclose(&self, other: impl Into<Operand<Self>>, rtol: f64, atol: f64, equal_nan: bool) -> Self {
+    fn isclose(
+        &self,
+        other: impl Into<Operand<Self>>,
+        rtol: f64,
+        atol: f64,
+        equal_nan: bool,
+    ) -> Self {
         let other = self.ufix(other.into());
-        let is_finite_close =
-            self.isfinite().bitwise_and(&other.isfinite()).bitwise_and(&self.sub(&other).abs().le(&other.abs().mul_rev(rtol).add_rev(atol)));
-        let is_infinite_close = self.isinf(true, true).bitwise_or(&other.isinf(true, true)).bitwise_and(&self.eq_(&other));
-        let is_nan_close = self.isnan().bitwise_and(&other.isnan()).bitwise_and(equal_nan);
-        is_finite_close.bitwise_or(&is_infinite_close).bitwise_or(&is_nan_close)
+        let is_finite_close = self.isfinite().bitwise_and(&other.isfinite()).bitwise_and(
+            &self
+                .sub(&other)
+                .abs()
+                .le(&other.abs().mul_rev(rtol).add_rev(atol)),
+        );
+        let is_infinite_close = self
+            .isinf(true, true)
+            .bitwise_or(&other.isinf(true, true))
+            .bitwise_and(&self.eq_(&other));
+        let is_nan_close = self
+            .isnan()
+            .bitwise_and(&other.isnan())
+            .bitwise_and(equal_nan);
+        is_finite_close
+            .bitwise_or(&is_infinite_close)
+            .bitwise_or(&is_nan_close)
     }
     fn ceil(&self) -> Self {
         let b = self.trunc();
@@ -331,7 +380,11 @@ pub trait ElementwiseMixin: DTypeMixin {
         let y = self.mul_rev(alpha).add(beta).relu();
         y.lt(1).where_(&y, 1)
     }
-    fn hardtanh(&self, min_val: impl Into<Operand<Self>>, max_val: impl Into<Operand<Self>>) -> Self {
+    fn hardtanh(
+        &self,
+        min_val: impl Into<Operand<Self>>,
+        max_val: impl Into<Operand<Self>>,
+    ) -> Self {
         self.clip(Some(min_val.into()), Some(max_val.into()))
     }
     fn leaky_relu(&self, neg_slope: f64) -> Self {
@@ -346,7 +399,12 @@ pub trait ElementwiseMixin: DTypeMixin {
     /// `gelu(approximate)`: "tanh" or "none".
     fn gelu(&self, approximate: &str) -> Self {
         match approximate {
-            "tanh" => self.mul(&self.add(&self.pow(3).mul_rev(0.044715)).mul_rev((8.0 / PI).sqrt()).sigmoid()),
+            "tanh" => self.mul(
+                &self
+                    .add(&self.pow(3).mul_rev(0.044715))
+                    .mul_rev((8.0 / PI).sqrt())
+                    .sigmoid(),
+            ),
             "none" => self.mul(0.5).mul(&self.div(2f64.sqrt()).erf().add_rev(1.0)),
             a => panic!("RuntimeError: approximate={a:?} is not supported"),
         }
@@ -381,10 +439,18 @@ pub trait ElementwiseMixin: DTypeMixin {
             return self.clone();
         }
         let b = self.trunc().div(2.0);
-        self.gt(0).eq_(&b.trunc().eq_(&b)).where_(&self.sub(0.5).ceil(), &self.add(0.5).floor())
+        self.gt(0)
+            .eq_(&b.trunc().eq_(&b))
+            .where_(&self.sub(0.5).ceil(), &self.add(0.5).floor())
     }
     fn sign(&self) -> Self {
-        self.ne_(0).where_(&self.lt(0).where_(&self.const_like(Const::Int(-1)), &self.const_like(Const::Int(1))), &self.const_like(Const::Int(0)))
+        self.ne_(0).where_(
+            &self.lt(0).where_(
+                &self.const_like(Const::Int(-1)),
+                &self.const_like(Const::Int(1)),
+            ),
+            &self.const_like(Const::Int(0)),
+        )
     }
     fn abs(&self) -> Self {
         self.mul(&self.sign())
@@ -394,11 +460,24 @@ pub trait ElementwiseMixin: DTypeMixin {
     }
     fn asin(&self) -> Self {
         // Abramowitz and Stegun 4.4.46, with a0 = pi/2 so asin(0) is exactly 0
-        let coefficients =
-            [-0.0012624911, 0.0066700901, -0.0170881256, 0.0308918810, -0.0501743046, 0.0889789874, -0.2145988016, PI / 2.0];
+        let coefficients = [
+            -0.0012624911,
+            0.0066700901,
+            -0.0170881256,
+            0.0308918810,
+            -0.0501743046,
+            0.0889789874,
+            -0.2145988016,
+            PI / 2.0,
+        ];
         let s = self.ge(0).where_(1.0, -1.0);
         let a = s.mul(self);
-        s.mul(&a.sub_rev(1.0).sqrt().mul(&poly_n(&a, &coefficients)).sub_rev(PI / 2.0))
+        s.mul(
+            &a.sub_rev(1.0)
+                .sqrt()
+                .mul(&poly_n(&a, &coefficients))
+                .sub_rev(PI / 2.0),
+        )
     }
     fn acos(&self) -> Self {
         self.asin().sub_rev(PI / 2.0)
@@ -407,7 +486,8 @@ pub trait ElementwiseMixin: DTypeMixin {
         self.div(&self.mul(self).add_rev(1).sqrt()).asin()
     }
     fn elu(&self, alpha: f64) -> Self {
-        self.gt(0).where_(self, &self.sub(&self.relu()).exp().sub(1).mul_rev(alpha))
+        self.gt(0)
+            .where_(self, &self.sub(&self.relu()).exp().sub(1).mul_rev(alpha))
     }
     fn celu(&self, alpha: f64) -> Self {
         self.div(alpha).elu(1.0).mul_rev(alpha)
@@ -434,7 +514,16 @@ pub trait ElementwiseMixin: DTypeMixin {
         // Abramowitz and Stegun 7.1.26
         let s = self.ge(0).where_(1.0, -1.0);
         let t = s.mul(self).mul_rev(0.3275911).add_rev(1.0).div_rev(1.0);
-        let p = poly_n(&t, &[1.061405429, -1.453152027, 1.421413741, -0.284496736, 0.254829592]);
+        let p = poly_n(
+            &t,
+            &[
+                1.061405429,
+                -1.453152027,
+                1.421413741,
+                -0.284496736,
+                0.254829592,
+            ],
+        );
         s.mul(&t.mul(&p).mul(&self.square().neg().exp()).sub_rev(1.0))
     }
     fn softsign(&self) -> Self {

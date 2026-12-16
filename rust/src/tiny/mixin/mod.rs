@@ -52,7 +52,11 @@ int_operand!(i32, i64, i128, u32, u64, usize);
 pub fn poly_n<T: elementwise::ElementwiseMixin>(x: &T, p: &[f64]) -> T {
     // functools.reduce(lambda acc,c: acc*x+c, p): the float p[0] times x (`__rmul__`), plus p[1], then
     // acc*x+c for the rest. A single coefficient would return the float itself, which has no T.
-    assert!(p.len() >= 2, "polyN of {} coefficients returns a float", p.len());
+    assert!(
+        p.len() >= 2,
+        "polyN of {} coefficients returns a float",
+        p.len()
+    );
     let mut acc = x.mul_rev(p[0]).add(p[1]);
     for &c in &p[2..] {
         acc = acc.mul(x).add(c);

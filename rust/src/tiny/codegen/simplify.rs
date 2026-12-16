@@ -27,8 +27,16 @@ pub type MapCtx = HashMap<UOp, UOp>;
 fn flatten_range(r: &UOp) -> Option<UOp> {
     let off = range_start(r.op()).unwrap();
     let mut src = r.src()[..off].to_vec();
-    let rngs: Vec<UOp> =
-        r.src()[off..].iter().flat_map(|s| if s.op() == Ops::RANGE { vec![s.clone()] } else { s.ranges() }).collect();
+    let rngs: Vec<UOp> = r.src()[off..]
+        .iter()
+        .flat_map(|s| {
+            if s.op() == Ops::RANGE {
+                vec![s.clone()]
+            } else {
+                s.ranges()
+            }
+        })
+        .collect();
     src.extend(dedup(rngs));
     Some(r.with_src(src))
 }
@@ -44,7 +52,10 @@ pub fn pm_flatten_range() -> PatternMatcher {
 }
 
 // TODO: something in GroupOp
-const PURE_OPS: OpSet = group::ELEMENTWISE.union(group::IRREDUCIBLE).with(&[Ops::INDEX, Ops::LOAD, Ops::STACK]);
+const PURE_OPS: OpSet =
+    group::ELEMENTWISE
+        .union(group::IRREDUCIBLE)
+        .with(&[Ops::INDEX, Ops::LOAD, Ops::STACK]);
 
 /// A RANGE's arg as Python orders it: the axis type, then the axis id.
 fn range_key(r: &UOp) -> (AxisType, Vec<i128>) {
@@ -54,7 +65,11 @@ fn range_key(r: &UOp) -> (AxisType, Vec<i128>) {
 fn mergeable_pairs(x: &UOp) -> Vec<(UOp, UOp)> {
     // an END or a REDUCE with effects runs its ranges as loops nested by axis id, so only neighbors merge
     let ended = x.ended_ranges();
-    if x.op() == Ops::REDUCE && x.backward_slice().iter().all(|y| PURE_OPS.with(&[Ops::REDUCE]).contains(y.op())) {
+    if x.op() == Ops::REDUCE
+        && x.backward_slice()
+            .iter()
+            .all(|y| PURE_OPS.with(&[Ops::REDUCE]).contains(y.op()))
+    {
         // itertools.permutations(ended, 2)
         let mut out = vec![];
         for (i, a) in ended.iter().enumerate() {
@@ -69,25 +84,40 @@ fn mergeable_pairs(x: &UOp) -> Vec<(UOp, UOp)> {
     if matches!(x.op(), Ops::END | Ops::REDUCE) {
         let mut sorted = ended;
         sorted.sort_by_key(range_key);
-        return sorted.windows(2).map(|w| (w[0].clone(), w[1].clone())).collect();
+        return sorted
+            .windows(2)
+            .map(|w| (w[0].clone(), w[1].clone()))
+            .collect();
     }
     vec![]
 }
 
 fn merge_ranges(u: &UOp) -> Option<UOp> {
     let bs = u.backward_slice();
-    let enders: Vec<(UOp, Vec<(UOp, UOp)>)> =
-        bs.iter().filter(|x| range_start(x.op()).is_some()).map(|x| (x.clone(), mergeable_pairs(x))).collect();
+    let enders: Vec<(UOp, Vec<(UOp, UOp)>)> = bs
+        .iter()
+        .filter(|x| range_start(x.op()).is_some())
+        .map(|x| (x.clone(), mergeable_pairs(x)))
+        .collect();
     let impure: Vec<&UOp> = bs.iter().filter(|x| !PURE_OPS.contains(x.op())).collect();
     let pm = substitute_pm().plus(&symbolic()).plus(&pm_flatten_range());
-    for (r0, r1) in dedup(enders.iter().flat_map(|(_, p)| p.iter().cloned()).collect::<Vec<_>>()) {
-        if r0.axis_type() != r1.axis_type() || r1.ranges().contains(&r0) || r0.ranges().contains(&r1) {
+    for (r0, r1) in dedup(
+        enders
+            .iter()
+            .flat_map(|(_, p)| p.iter().cloned())
+            .collect::<Vec<_>>(),
+    ) {
+        if r0.axis_type() != r1.axis_type()
+            || r1.ranges().contains(&r0)
+            || r0.ranges().contains(&r1)
+        {
             continue;
         }
         // every op that ends r0 or r1 must merge them, and an op that isn't pure must run as often as before
         if enders.iter().any(|(x, pairs)| {
             let ended = x.ended_ranges();
-            (ended.contains(&r0) || ended.contains(&r1)) && !pairs.contains(&(r0.clone(), r1.clone()))
+            (ended.contains(&r0) || ended.contains(&r1))
+                && !pairs.contains(&(r0.clone(), r1.clone()))
         }) {
             continue;
         }
@@ -121,7 +151,10 @@ fn mark_gated(ctx: &mut MapCtx, u: &UOp) {
             let cond = idx.src()[1].get_valid();
             // get all ranges r with guards "r < c" for some const c
             for v in cond.split_uop(Ops::AND) {
-                if v.op() == Ops::CMPLT && v.src()[0].op() == Ops::RANGE && v.src()[1].op() == Ops::CONST {
+                if v.op() == Ops::CMPLT
+                    && v.src()[0].op() == Ops::RANGE
+                    && v.src()[1].op() == Ops::CONST
+                {
                     let (r, c) = (v.src()[0].clone(), v.src()[1].clone());
                     match guards.iter_mut().find(|(k, _)| *k == r) {
                         Some(e) => e.1 = c,
@@ -152,9 +185,17 @@ fn do_substitute(ctx: &MapCtx, x: &UOp, sub_fxn: impl Fn(&UOp, &UOp) -> UOp) -> 
         return None;
     }
     let bs = x.backward_slice();
-    let sub: HashMap<UOp, UOp> = ctx.iter().filter(|(k, _)| bs.contains(k)).map(|(k, v)| (k.clone(), sub_fxn(k, v))).collect();
+    let sub: HashMap<UOp, UOp> = ctx
+        .iter()
+        .filter(|(k, _)| bs.contains(k))
+        .map(|(k, v)| (k.clone(), sub_fxn(k, v)))
+        .collect();
     let ret = x.substitute(&sub, None, false);
-    if ret == *x { None } else { Some(ret.simplify()) }
+    if ret == *x {
+        None
+    } else {
+        Some(ret.simplify())
+    }
 }
 
 fn map_ctx(ctx: &mut dyn std::any::Any) -> &mut MapCtx {
@@ -191,13 +232,13 @@ thread_local! {
     ]);
 
     static PM_SPLIT_RANGES: PatternMatcher = PatternMatcher::new(vec![
-        rule(UPat::new(Ops::RANGE).named("r").mod_(&UPat::cvar("c")), |m, ctx| {
+        rule(UPat::new(Ops::RANGE).named("r").mod_(UPat::cvar("c")), |m, ctx| {
             mark_range_mod(map_ctx(ctx), &m["r"], &m["c"]);
             None::<UOp>
         }),
         rule(UPat::new(Ops::SINK).named("x"), |m, ctx| {
             do_substitute(map_ctx(ctx), &m["x"], |k, v| {
-                with_arg_suffix(k, k.src()[0].floordiv(v), 0).mul(v).add(&with_arg_suffix(k, v.clone(), 1))
+                with_arg_suffix(k, k.src()[0].floordiv(v), 0).mul(v).add(with_arg_suffix(k, v.clone(), 1))
             })
         }),
     ]);
@@ -235,9 +276,15 @@ fn no_load(u: &UOp) -> bool {
 }
 
 fn reduce_unparented(red: &UOp) -> Option<UOp> {
-    assert!(red.src()[1..].iter().all(|x| x.op() == Ops::RANGE), "some reduce srcs aren't ranges");
+    assert!(
+        red.src()[1..].iter().all(|x| x.op() == Ops::RANGE),
+        "some reduce srcs aren't ranges"
+    );
     let parent_ranges = red.src()[0].ranges();
-    let (parented, unparented): (Vec<UOp>, Vec<UOp>) = red.src()[1..].iter().cloned().partition(|x| parent_ranges.contains(x));
+    let (parented, unparented): (Vec<UOp>, Vec<UOp>) = red.src()[1..]
+        .iter()
+        .cloned()
+        .partition(|x| parent_ranges.contains(x));
     if unparented.is_empty() {
         return None;
     }
@@ -253,12 +300,25 @@ fn reduce_unparented(red: &UOp) -> Option<UOp> {
     let n = ends[0].uprod(&ends[1..]);
     let op = red.arg().as_tuple()[0].as_ops();
     if op != Ops::MAX && red.dtype() != DType::Bool {
-        ret = if op == Ops::ADD { ret.mul(&n) } else { ret.pow(&n) };
+        ret = if op == Ops::ADD {
+            ret.mul(&n)
+        } else {
+            ret.pow(&n)
+        };
     }
-    Some(n.gt(0).where_(&ret, &ret.const_like(identity_element(op, red.dtype()))))
+    Some(
+        n.gt(0)
+            .where_(&ret, ret.const_like(identity_element(op, red.dtype()))),
+    )
 }
 
-const SINTS_W: [DType; 5] = [DType::I8, DType::I16, DType::I32, DType::I64, DType::WeakInt];
+const SINTS_W: [DType; 5] = [
+    DType::I8,
+    DType::I16,
+    DType::I32,
+    DType::I64,
+    DType::WeakInt,
+];
 
 thread_local! {
     static PM_REDUCE_UNPARENTED: PatternMatcher =
@@ -266,26 +326,26 @@ thread_local! {
 
     static PM_REDUCE_COLLAPSE: PatternMatcher = pm_reduce_unparented().plus(&PatternMatcher::new(vec![
         // lift x+y out of reduce on lt
-        rule(UPat::new(Ops::ADD).dtypes(&SINTS_W).src_list(vec![UPat::var("x"), UPat::var("y")]).lt(&UPat::var("c")), |m, _| {
+        rule(UPat::new(Ops::ADD).dtypes(&SINTS_W).src_list(vec![UPat::var("x"), UPat::var("y")]).lt(UPat::var("c")), |m, _| {
             let (x, y, c) = (&m["x"], &m["y"], &m["c"]);
-            (no_range(y) && no_range(c)).then(|| x.lt(&c.sub(y)))
+            (no_range(y) && no_range(c)).then(|| x.lt(c.sub(y)))
         }),
         // lift x*y out of reduce
-        rule(UPat::new(Ops::MUL).dtypes(&SINTS_W).src_list(vec![UPat::var("x"), UPat::var("y")]).lt(&UPat::var("c")), |m, _| {
+        rule(UPat::new(Ops::MUL).dtypes(&SINTS_W).src_list(vec![UPat::var("x"), UPat::var("y")]).lt(UPat::var("c")), |m, _| {
             let (x, y, c) = (&m["x"], &m["y"], &m["c"]);
             (no_range(y) && no_range(c) && Const::Int(0).py_lt(y.vmin()))
-                .then(|| x.lt(&c.add(y).sub(1).floordiv(y)))
+                .then(|| x.lt(c.add(y).sub(1).floordiv(y)))
         }),
         // sum over r in [0,N) of [lower<=r<upper]*val -> max(min(upper,N) - max(lower,0), 0) * val
         rule(
             UPat::any(vec![
-                UPat::new(Ops::RANGE).named("r").lt(&UPat::var("upper")).where_(&UPat::var("val"), 0),
-                UPat::new(Ops::RANGE).named("r").lt(&UPat::var("lower")).where_(0, &UPat::var("val")),
+                UPat::new(Ops::RANGE).named("r").lt(UPat::var("upper")).where_(UPat::var("val"), 0),
+                UPat::new(Ops::RANGE).named("r").lt(UPat::var("lower")).where_(0, UPat::var("val")),
                 UPat::var("r")
-                    .lt(&UPat::var("lower"))
+                    .lt(UPat::var("lower"))
                     .logical_not()
-                    .bitwise_and(&UPat::new(Ops::RANGE).named("r").lt(&UPat::var("upper")))
-                    .where_(&UPat::var("val"), 0),
+                    .bitwise_and(UPat::new(Ops::RANGE).named("r").lt(UPat::var("upper")))
+                    .where_(UPat::var("val"), 0),
             ])
             .reduce(vec![UPat::var("r")], Some(Arg::Ops(Ops::ADD))),
             |m, _| {
@@ -305,18 +365,18 @@ thread_local! {
             },
         ),
         rule(
-            UPat::var("x").add(&UPat::var("y")).reduce(vec![], Some(Arg::Ops(Ops::ADD))).allow_any_len().named("r"),
+            UPat::var("x").add(UPat::var("y")).reduce(vec![], Some(Arg::Ops(Ops::ADD))).allow_any_len().named("r"),
             |m, _| {
                 let (x, y, r) = (&m["x"], &m["y"], &m["r"]);
-                x.reduce(&r.src()[1..], Ops::ADD).add(&y.reduce(&r.src()[1..], Ops::ADD))
+                x.reduce(&r.src()[1..], Ops::ADD).add(y.reduce(&r.src()[1..], Ops::ADD))
             },
         ),
         // AND on WHERE
         rule(
             UPat::new(Ops::PARAM)
                 .named("x")
-                .bitwise_and(&UPat::var("y"))
-                .where_(&UPat::var("c"), 0)
+                .bitwise_and(UPat::var("y"))
+                .where_(UPat::var("c"), 0)
                 .reduce(vec![], Some(Arg::Ops(Ops::ADD)))
                 .allow_any_len()
                 .named("r"),
@@ -326,13 +386,13 @@ thread_local! {
             },
         ),
         // MUL casted bool
-        rule(UPat::var("x").mul(&UPat::var_dt("gate", &[DType::Bool]).cast_to(None)), |m, _| m["gate"].where_(&m["x"], 0)),
+        rule(UPat::var("x").mul(UPat::var_dt("gate", &[DType::Bool]).cast_to(None)), |m, _| m["gate"].where_(&m["x"], 0)),
     ])).plus(&symbolic());
 
     static PM_REDUCE_LOAD_COLLAPSE: PatternMatcher = pm_reduce_collapse().plus(&PatternMatcher::new(vec![
         // lift x+y out of reduce on eq
         rule(
-            UPat::var_dt("x", &dtypes::WINTS).add(&UPat::var("y")).or_casted(Some("a")).eq_(&UPat::var_dt("c", &dtypes::WINTS)),
+            UPat::var_dt("x", &dtypes::WINTS).add(UPat::var("y")).or_casted(Some("a")).eq_(UPat::var_dt("c", &dtypes::WINTS)),
             |m, _| {
                 let (x, y, a, c) = (&m["x"], &m["y"], &m["a"], &m["c"]);
                 (no_range(y)
@@ -340,14 +400,14 @@ thread_local! {
                     && !no_range(x)
                     && (a.op() != Ops::CAST || !a.src()[0].overflows(a.dtype()))
                     && !c.overflows(y.dtype()))
-                .then(|| x.eq_(&c.cast(y.dtype()).sub(y)))
+                .then(|| x.eq_(c.cast(y.dtype()).sub(y)))
             },
         ),
         // reduce on gated load becomes can substitute the range and remove the reduce
         rule(
             UPat::var_dt("idx", &dtypes::WINTS)
-                .eq_(&UPat::new(Ops::RANGE).named("r").or_casted(Some("rc")))
-                .where_(&UPat::var("expr"), 0)
+                .eq_(UPat::new(Ops::RANGE).named("r").or_casted(Some("rc")))
+                .where_(UPat::var("expr"), 0)
                 .reduce(vec![UPat::var("r")], Some(Arg::Ops(Ops::ADD))),
             |m, _| {
                 let (r, rc, idx, expr) = (&m["r"], &m["rc"], &m["idx"], &m["expr"]);
@@ -355,9 +415,9 @@ thread_local! {
                     return None;
                 }
                 let ic = idx.cast(r.dtype());
-                let v = ic.ge(0).bitwise_and(&ic.lt(&r.src()[0]));
+                let v = ic.ge(0).bitwise_and(ic.lt(&r.src()[0]));
                 let sub: HashMap<UOp, UOp> = [(r.clone(), ic.valid(&v))].into_iter().collect();
-                Some(v.where_(&expr.substitute(&sub, None, false), 0))
+                Some(v.where_(expr.substitute(&sub, None, false), 0))
             },
         ),
     ]));
@@ -371,9 +431,9 @@ thread_local! {
             |m, _| reduce_collapse(&m["red"], &m["u"], &pm_reduce_load_collapse()),
         ),
         // we want to make sure we dont do math on a loaded index since that can cause overflow, this undoes the rule in pm_reduce_load_collapse
-        rule(UPat::var_dt("x", &[DType::WeakInt]).add(&UPat::var("y")).lt(&UPat::var("c")), |m, _| {
+        rule(UPat::var_dt("x", &[DType::WeakInt]).add(UPat::var("y")).lt(UPat::var("c")), |m, _| {
             let (x, y, c) = (&m["x"], &m["y"], &m["c"]);
-            (no_load(y) && no_load(c) && !no_load(x)).then(|| x.lt(&c.sub(y)))
+            (no_load(y) && no_load(c) && !no_load(x)).then(|| x.lt(c.sub(y)))
         }),
     ]);
 }
@@ -402,16 +462,27 @@ pub fn reduce_collapse(red: &UOp, u: &UOp, pm: &PatternMatcher) -> Option<UOp> {
     for r in &red.src()[1..] {
         let gate = |x: &UOp| x.ranges().contains(r);
         let included = u.toposort_gated(Some(&gate), false);
-        if included.iter().any(|x| group::EFFECT.with(&[Ops::REDUCE]).contains(x.op())) {
+        if included
+            .iter()
+            .any(|x| group::EFFECT.with(&[Ops::REDUCE]).contains(x.op()))
+        {
             return None;
         }
         let mut replaces: Vec<(UOp, UOp)> = vec![];
         for x in &included {
             for s in x.src() {
-                if included.contains(s) || replaces.iter().any(|(k, _)| k == s) || group::DEFINES.with(&[Ops::CONST]).contains(s.op()) {
+                if included.contains(s)
+                    || replaces.iter().any(|(k, _)| k == s)
+                    || group::DEFINES.with(&[Ops::CONST]).contains(s.op())
+                {
                     continue;
                 }
-                let v = UOp::variable(&format!("in{}", replaces.len()), s.vmin(), s.vmax(), s.dtype());
+                let v = UOp::variable(
+                    &format!("in{}", replaces.len()),
+                    s.vmin(),
+                    s.vmax(),
+                    s.dtype(),
+                );
                 replaces.push((s.clone(), v));
             }
         }
@@ -420,7 +491,9 @@ pub fn reduce_collapse(red: &UOp, u: &UOp, pm: &PatternMatcher) -> Option<UOp> {
             u = last.clone();
         }
         let fwd: HashMap<UOp, UOp> = replaces.iter().cloned().collect();
-        let collapse_fxn = u.substitute(&fwd, None, false).reduce(std::slice::from_ref(r), Ops::ADD);
+        let collapse_fxn = u
+            .substitute(&fwd, None, false)
+            .reduce(std::slice::from_ref(r), Ops::ADD);
         let sink = graph_rewrite(&collapse_fxn, &pm, None, false, Some("reduce_collapse"));
         if !no_range(&sink) {
             return None;

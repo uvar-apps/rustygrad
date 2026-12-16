@@ -12,7 +12,9 @@ use super::super::mixin::dtype::DTypeMixin;
 use super::super::mixin::elementwise::ElementwiseMixin;
 use super::super::mixin::movement::MovementMixin;
 use super::super::uop::ops::{Arg, Sint, UOp, is_image_shape_sint, promo_dtype};
-use super::super::uop::pattern::{Captures, PatternMatcher, StrMatcher, StrRule, UPat, rule, srule};
+use super::super::uop::pattern::{
+    Captures, PatternMatcher, StrMatcher, StrRule, UPat, rule, srule,
+};
 use super::super::uop::render::{pretty_print, range_str};
 use super::super::uop::{Ops, group};
 use super::{Lang, Renderer};
@@ -59,9 +61,20 @@ pub struct CCtx {
 /// `_wmma_name(u)`
 fn wmma_name(u: &UOp) -> String {
     let a = u.arg().as_tuple();
-    let dims: Vec<String> = a[0].as_tuple().iter().map(|d| d.as_int().to_string()).collect();
-    let Arg::DType(dtype_in) = &a[1] else { panic!("a WMMA arg holds dtype_in second") };
-    format!("WMMA_{}_{}_{}", dims.join("_"), dtype_in.name(), u.dtype().name())
+    let dims: Vec<String> = a[0]
+        .as_tuple()
+        .iter()
+        .map(|d| d.as_int().to_string())
+        .collect();
+    let Arg::DType(dtype_in) = &a[1] else {
+        panic!("a WMMA arg holds dtype_in second")
+    };
+    format!(
+        "WMMA_{}_{}_{}",
+        dims.join("_"),
+        dtype_in.name(),
+        u.dtype().name()
+    )
 }
 
 /// `wmma_args(uops)`: (name, dims, dtype_in, dtype_out), deduped with the operands' last dims as tinygrad does
@@ -70,8 +83,14 @@ fn wmma_args(uops: &[UOp]) -> Vec<(String, Arg, DType, DType)> {
     let mut out = vec![];
     for u in uops.iter().filter(|u| u.op() == Ops::WMMA) {
         let a = u.arg().as_tuple();
-        let Arg::DType(dtype_in) = &a[1] else { panic!("a WMMA arg holds dtype_in second") };
-        let last: Vec<String> = u.src().iter().map(|x| x.shape().last().map(|d| d.repr()).unwrap_or_default()).collect();
+        let Arg::DType(dtype_in) = &a[1] else {
+            panic!("a WMMA arg holds dtype_in second")
+        };
+        let last: Vec<String> = u
+            .src()
+            .iter()
+            .map(|x| x.shape().last().map(|d| d.repr()).unwrap_or_default())
+            .collect();
         let key = (wmma_name(u), last);
         if !seen.contains(&key) {
             out.push((key.0.clone(), a[0].clone(), *dtype_in, u.dtype()));
@@ -100,18 +119,26 @@ fn ocml(op: &str, x: &str, dtype: DType) -> String {
 
 /// `fp8_index(dtype)`
 pub fn fp8_index(dtype: DType) -> usize {
-    dtypes::FP8S.iter().position(|&d| d == dtype).expect("an fp8 dtype") % 2
+    dtypes::FP8S
+        .iter()
+        .position(|&d| d == dtype)
+        .expect("an fp8 dtype")
+        % 2
 }
 
 const NMS: [&str; 32] = [
-    "x", "y", "z", "w", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24",
-    "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+    "x", "y", "z", "w", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "v16", "v17",
+    "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30",
+    "v31",
 ];
 
 impl CCtx {
     /// `self[key]`
     pub fn get(&self, u: &UOp) -> &str {
-        self.r.get(u).map(String::as_str).unwrap_or_else(|| panic!("KeyError: {} is not rendered", u.op()))
+        self.r
+            .get(u)
+            .map(String::as_str)
+            .unwrap_or_else(|| panic!("KeyError: {} is not rendered", u.op()))
     }
     pub fn type_map(&self, dt: DType) -> &'static str {
         use DType::*;
@@ -141,13 +168,20 @@ impl CCtx {
     }
     /// `code_for_op[op](*args, dtype)`
     pub fn code_for_op(&self, op: Ops, a: &[String], dtype: DType) -> String {
-        assert!(self.ren.code_for_op.contains(&op), "KeyError: {op} is not in code_for_op");
+        assert!(
+            self.ren.code_for_op.contains(&op),
+            "KeyError: {op} is not in code_for_op"
+        );
         let hip = self.lang.dialect == Dialect::Hip;
         let clang = self.lang.dialect == Dialect::Clang;
         let f64_ = dtype == DType::F64;
         match op {
-            Ops::SQRT if clang => format!("__builtin_sqrt{}({})", if f64_ { "" } else { "f" }, a[0]),
-            Ops::TRUNC if clang => format!("__builtin_trunc{}({})", if f64_ { "" } else { "f" }, a[0]),
+            Ops::SQRT if clang => {
+                format!("__builtin_sqrt{}({})", if f64_ { "" } else { "f" }, a[0])
+            }
+            Ops::TRUNC if clang => {
+                format!("__builtin_trunc{}({})", if f64_ { "" } else { "f" }, a[0])
+            }
             Ops::FDIV => format!("({}/{})", a[0], a[1]),
             Ops::SQRT if hip => ocml("sqrt", &a[0], dtype),
             Ops::SQRT => format!("sqrt({})", a[0]),
@@ -197,22 +231,50 @@ impl CCtx {
             return if buf.max_numel() > self.lang.gep_arr_threshold {
                 format!("{}[{v}]", self.get(buf))
             } else {
-                format!("{}.{}", self.get(buf), &"xyzwabcd"[v as usize..v as usize + 1])
+                format!(
+                    "{}.{}",
+                    self.get(buf),
+                    &"xyzwabcd"[v as usize..v as usize + 1]
+                )
             };
         }
-        let i = if matches!(idx.arg(), Arg::Ops(Ops::ADD)) { strip_parens(self.get(idx)) } else { self.get(idx).to_string() };
+        let i = if matches!(idx.arg(), Arg::Ops(Ops::ADD)) {
+            strip_parens(self.get(idx))
+        } else {
+            self.get(idx).to_string()
+        };
         format!("({}+{i})", self.get(buf))
     }
 
     pub fn render_buffer(&self, x: &UOp) -> String {
-        let prefix = if x.addrspace() == Some(AddrSpace::Local) { format!("{}{}", self.lang.smem_align, self.lang.smem_prefix) } else { String::new() };
-        format!("{prefix}{} {}[{}];", self.render_dtype_full(x.dtype(), 1, Some(AddrSpace::Alu), true, false, None), self.get(x), x.max_numel())
+        let prefix = if x.addrspace() == Some(AddrSpace::Local) {
+            format!("{}{}", self.lang.smem_align, self.lang.smem_prefix)
+        } else {
+            String::new()
+        };
+        format!(
+            "{prefix}{} {}[{}];",
+            self.render_dtype_full(x.dtype(), 1, Some(AddrSpace::Alu), true, false, None),
+            self.get(x),
+            x.max_numel()
+        )
     }
 
     /// `_render_dtype(dtype, sz, addrspace, mutable, override_ptr, shape)`
-    pub fn render_dtype_full(&self, dtype: DType, sz: i128, addrspace: Option<AddrSpace>, mutable: bool, override_ptr: bool, shape: Option<&[Sint]>) -> String {
+    pub fn render_dtype_full(
+        &self,
+        dtype: DType,
+        sz: i128,
+        addrspace: Option<AddrSpace>,
+        mutable: bool,
+        override_ptr: bool,
+        shape: Option<&[Sint]>,
+    ) -> String {
         if shape.is_some_and(is_image_shape_sint) {
-            return format!("{} image2d_t", if mutable { "write_only" } else { "read_only" });
+            return format!(
+                "{} image2d_t",
+                if mutable { "write_only" } else { "read_only" }
+            );
         }
         let (mut prefix, mut suffix) = ("", "");
         let ptr = matches!(addrspace, Some(AddrSpace::Local | AddrSpace::Global));
@@ -228,7 +290,10 @@ impl CCtx {
             suffix = "*";
         }
         if sz > 1 {
-            return format!("{prefix}{}{sz}{suffix}", self.type_map(dtype).replace(' ', "_"));
+            return format!(
+                "{prefix}{}{sz}{suffix}",
+                self.type_map(dtype).replace(' ', "_")
+            );
         }
         format!("{prefix}{}{suffix}", self.type_map(dtype))
     }
@@ -236,13 +301,31 @@ impl CCtx {
     pub fn render_type(&self, u: &UOp) -> String {
         let sh = u.shape_opt();
         let override_ptr = u.op() == Ops::INDEX && u.addrspace() == Some(AddrSpace::Reg);
-        self.render_dtype_full(u.dtype(), u.max_numel(), u.addrspace(), true, override_ptr, sh.as_deref())
+        self.render_dtype_full(
+            u.dtype(),
+            u.max_numel(),
+            u.addrspace(),
+            true,
+            override_ptr,
+            sh.as_deref(),
+        )
     }
     /// the address of an access, vector-cast if the access reads/writes more lanes than the pointer's scalar type
     pub fn render_ptr(&self, u: &UOp) -> String {
         if u.max_numel() > 1 || u.dtype() != u.src()[0].dtype() {
             let sh = u.shape_opt();
-            format!("(({})({}))", self.render_dtype_full(u.dtype(), u.max_numel(), u.addrspace(), true, true, sh.as_deref()), self.get(u))
+            format!(
+                "(({})({}))",
+                self.render_dtype_full(
+                    u.dtype(),
+                    u.max_numel(),
+                    u.addrspace(),
+                    true,
+                    true,
+                    sh.as_deref()
+                ),
+                self.get(u)
+            )
         } else {
             self.get(u).to_string()
         }
@@ -259,8 +342,15 @@ impl CCtx {
     }
     pub fn param_type(&self, p: &UOp) -> String {
         let a = p.addrspace();
-        let vol = if p.arg().as_param().volatile { "volatile " } else { "" };
-        format!("{vol}{}", self.render_dtype_full(p.dtype(), 1, a, true, a != Some(AddrSpace::Alu), None))
+        let vol = if p.arg().as_param().volatile {
+            "volatile "
+        } else {
+            ""
+        };
+        format!(
+            "{vol}{}",
+            self.render_dtype_full(p.dtype(), 1, a, true, a != Some(AddrSpace::Alu), None)
+        )
     }
 }
 
@@ -292,9 +382,13 @@ pub fn py_format(fmt: &str, args: &[String]) -> String {
                     auto += 1;
                     auto - 1
                 } else {
-                    field.parse::<usize>().unwrap_or_else(|_| panic!("not ported yet: format field {{{field}}}"))
+                    field
+                        .parse::<usize>()
+                        .unwrap_or_else(|_| panic!("not ported yet: format field {{{field}}}"))
                 };
-                out.push_str(args.get(i).unwrap_or_else(|| panic!("IndexError: format field {i} of {} args", args.len())));
+                out.push_str(args.get(i).unwrap_or_else(|| {
+                    panic!("IndexError: format field {i} of {} args", args.len())
+                }));
             }
             '}' => panic!("ValueError: single '}}' encountered in format string {fmt:?}"),
             c => out.push(c),
@@ -322,47 +416,109 @@ pub fn base_rewrite() -> StrMatcher<CCtx> {
     let alu_ops = group::ALU;
     StrMatcher::new(vec![
         // local/reg buffers
-        cr(UPat::new(Ops::BUFFER).named("x"), |m: &Captures, ctx: &CCtx| Some(ctx.render_buffer(&m["x"]))),
-        cr(UPat::new(Ops::BINARY).named("x"), |_, _| panic!("not ported yet: rendering BINARY")),
+        cr(
+            UPat::new(Ops::BUFFER).named("x"),
+            |m: &Captures, ctx: &CCtx| Some(ctx.render_buffer(&m["x"])),
+        ),
+        cr(UPat::new(Ops::BINARY).named("x"), |_, _| {
+            panic!("not ported yet: rendering BINARY")
+        }),
         // range/loop/if/endif
-        cr(UPat::new(Ops::RANGE).dtype(Void), |_, _| Some("for (;;) {".into())),
+        cr(UPat::new(Ops::RANGE).dtype(Void), |_, _| {
+            Some("for (;;) {".into())
+        }),
         cr(UPat::new(Ops::RANGE).named("x"), |m, ctx| {
             let x = &m["x"];
             let n = ctx.get(x);
-            Some(format!("for ({} {n} = 0; {n} < {}; {n}++) {{", ctx.render_dtype(x.dtype()), ctx.get(&x.src()[0])))
+            Some(format!(
+                "for ({} {n} = 0; {n} < {}; {n}++) {{",
+                ctx.render_dtype(x.dtype()),
+                ctx.get(&x.src()[0])
+            ))
         }),
-        cr(UPat::new(Ops::BACKEDGE).src(vec![UPat::any_uop(), UPat::new(Ops::RANGE), UPat::any_uop().named("c").dtype(Bool)]), |m, ctx| {
-            Some(format!("  if (!({})) {{ break; }}\n}}", ctx.get(&m["c"])))
+        cr(
+            UPat::new(Ops::BACKEDGE).src(vec![
+                UPat::any_uop(),
+                UPat::new(Ops::RANGE),
+                UPat::any_uop().named("c").dtype(Bool),
+            ]),
+            |m, ctx| Some(format!("  if (!({})) {{ break; }}\n}}", ctx.get(&m["c"]))),
+        ),
+        cr(UPat::new(Ops::IF).named("x"), |m, ctx| {
+            Some(format!("if ({}) {{", ctx.get(&m["x"].src()[0])))
         }),
-        cr(UPat::new(Ops::IF).named("x"), |m, ctx| Some(format!("if ({}) {{", ctx.get(&m["x"].src()[0])))),
         cr(UPat::ops(&[Ops::ENDIF, Ops::END]), |_, _| Some("}".into())),
         // const
-        cr(UPat::cvar("c").cast_to(Some(&dtypes::FLOATS)).named("x"), |m, ctx| {
-            let v = floats_nonfinite(&m["c"])?;
-            let s = if v.is_nan() {
-                ctx.lang.nan.to_string()
-            } else if v > 0.0 {
-                ctx.lang.infinity.to_string()
-            } else {
-                format!("-{}", ctx.lang.infinity)
-            };
-            Some(format!("({})", ctx.render_cast(&m["x"], &s)))
+        cr(
+            UPat::cvar("c").cast_to(Some(&dtypes::FLOATS)).named("x"),
+            |m, ctx| {
+                let v = floats_nonfinite(&m["c"])?;
+                let s = if v.is_nan() {
+                    ctx.lang.nan.to_string()
+                } else if v > 0.0 {
+                    ctx.lang.infinity.to_string()
+                } else {
+                    format!("-{}", ctx.lang.infinity)
+                };
+                Some(format!("({})", ctx.render_cast(&m["x"], &s)))
+            },
+        ),
+        cr(UPat::cvar("c").cast_to(Some(&[F32])), |m, _| {
+            Some(format!("{}f", m["c"].val()))
         }),
-        cr(UPat::cvar("c").cast_to(Some(&[F32])), |m, _| Some(format!("{}f", m["c"].val()))),
-        cr(UPat::cvar("c").cast_to(Some(&[I64])), |m, _| Some(format!("{}l", m["c"].val()))),
-        cr(UPat::cvar("c").cast_to(Some(&[U64])).named("x"), |m, _| Some(format!("{}ul", truncate(m["x"].dtype(), m["c"].val())))),
-        cr(UPat::cvar("c").cast_to(Some(&[U32])).named("x"), |m, _| Some(format!("{}u", truncate(m["x"].dtype(), m["c"].val())))),
-        cr(UPat::cvar("c").cast_to(Some(&[Bool])), |m, _| Some(if m["c"].val().truthy() { "1" } else { "0" }.into())),
+        cr(UPat::cvar("c").cast_to(Some(&[I64])), |m, _| {
+            Some(format!("{}l", m["c"].val()))
+        }),
+        cr(UPat::cvar("c").cast_to(Some(&[U64])).named("x"), |m, _| {
+            Some(format!("{}ul", truncate(m["x"].dtype(), m["c"].val())))
+        }),
+        cr(UPat::cvar("c").cast_to(Some(&[U32])).named("x"), |m, _| {
+            Some(format!("{}u", truncate(m["x"].dtype(), m["c"].val())))
+        }),
+        cr(UPat::cvar("c").cast_to(Some(&[Bool])), |m, _| {
+            Some(if m["c"].val().truthy() { "1" } else { "0" }.into())
+        }),
         // consts are rendered to larger type and casted
-        cr(UPat::cvar("c").cast_to(Some(&[Fp8E4M3, Fp8E5M2, Fp8E4M3Fnuz, Fp8E5M2Fnuz, BF16, F16])).named("x"), |m, ctx| {
-            Some(format!("({})", ctx.render_cast(&m["x"], &format!("{}f", m["c"].val()))))
-        }),
-        cr(UPat::cvar("c").cast_to(Some(&[U8, U16])).named("x"), |m, ctx| {
-            Some(format!("({})", ctx.render_cast(&m["x"], &format!("{}u", m["c"].val()))))
-        }),
-        cr(UPat::cvar("c").cast_to(Some(&[I8, I16])).named("x"), |m, ctx| Some(format!("({})", ctx.render_cast(&m["x"], &m["c"].val().to_string())))),
+        cr(
+            UPat::cvar("c")
+                .cast_to(Some(&[
+                    Fp8E4M3,
+                    Fp8E5M2,
+                    Fp8E4M3Fnuz,
+                    Fp8E5M2Fnuz,
+                    BF16,
+                    F16,
+                ]))
+                .named("x"),
+            |m, ctx| {
+                Some(format!(
+                    "({})",
+                    ctx.render_cast(&m["x"], &format!("{}f", m["c"].val()))
+                ))
+            },
+        ),
+        cr(
+            UPat::cvar("c").cast_to(Some(&[U8, U16])).named("x"),
+            |m, ctx| {
+                Some(format!(
+                    "({})",
+                    ctx.render_cast(&m["x"], &format!("{}u", m["c"].val()))
+                ))
+            },
+        ),
+        cr(
+            UPat::cvar("c").cast_to(Some(&[I8, I16])).named("x"),
+            |m, ctx| {
+                Some(format!(
+                    "({})",
+                    ctx.render_cast(&m["x"], &m["c"].val().to_string())
+                ))
+            },
+        ),
         // default const render
-        cr(UPat::cvar("c").cast_to(None), |m, _| Some(m["c"].val().to_string())),
+        cr(UPat::cvar("c").cast_to(None), |m, _| {
+            Some(m["c"].val().to_string())
+        }),
         // casting
         cr(UPat::new(Ops::CAST).named("x"), |m, ctx| {
             let x = &m["x"];
@@ -371,20 +527,36 @@ pub fn base_rewrite() -> StrMatcher<CCtx> {
         cr(UPat::new(Ops::BITCAST).named("x"), |m, ctx| {
             let x = &m["x"];
             let a = x.addrspace();
-            matches!(a, Some(AddrSpace::Global | AddrSpace::Local))
-                .then(|| format!("(({})({}))", ctx.render_dtype_full(x.dtype(), 1, a, true, false, None), ctx.get(&x.src()[0])))
+            matches!(a, Some(AddrSpace::Global | AddrSpace::Local)).then(|| {
+                format!(
+                    "(({})({}))",
+                    ctx.render_dtype_full(x.dtype(), 1, a, true, false, None),
+                    ctx.get(&x.src()[0])
+                )
+            })
         }),
         cr(UPat::new(Ops::BITCAST).named("x"), |m, ctx| {
             let x = &m["x"];
             let s = &x.src()[0];
-            Some(format!("__builtin_bit_cast({}, ({})({}))", ctx.render_type(x), ctx.render_type(s), ctx.get(s)))
+            Some(format!(
+                "__builtin_bit_cast({}, ({})({}))",
+                ctx.render_type(x),
+                ctx.render_type(s),
+                ctx.get(s)
+            ))
         }),
         cr(UPat::new(Ops::REFPARAM).named("x"), |m, ctx| {
             let x = &m["x"];
-            Some(format!("(({})({}))", ctx.param_type(x), ctx.get(&x.src()[1])))
+            Some(format!(
+                "(({})({}))",
+                ctx.param_type(x),
+                ctx.get(&x.src()[1])
+            ))
         }),
         // GPU stuff
-        cr(UPat::new(Ops::BARRIER), |_, ctx| Some(ctx.lang.barrier.to_string())),
+        cr(UPat::new(Ops::BARRIER), |_, ctx| {
+            Some(ctx.lang.barrier.to_string())
+        }),
         cr(UPat::new(Ops::SPECIAL).named("x"), |m, ctx| {
             let x = &m["x"];
             let a = x.arg().as_str();
@@ -392,29 +564,75 @@ pub fn base_rewrite() -> StrMatcher<CCtx> {
             Some(format!("{call}; /* {} */", x.src()[0].render(true)))
         }),
         // SHRINK/INDEX
-        cr(UPat::new(Ops::INDEX).src(vec![UPat::var("buf"), UPat::var("idx")]), |m, ctx| Some(ctx.render_index(&m["buf"], &m["idx"]))),
-        cr(UPat::new(Ops::SHRINK).src(vec![UPat::var("buf"), UPat::var("idx"), UPat::new(Ops::CONST).cast_to(None)]), |m, ctx| {
-            Some(ctx.render_index(&m["buf"], &m["idx"]))
-        }),
+        cr(
+            UPat::new(Ops::INDEX).src(vec![UPat::var("buf"), UPat::var("idx")]),
+            |m, ctx| Some(ctx.render_index(&m["buf"], &m["idx"])),
+        ),
+        cr(
+            UPat::new(Ops::SHRINK).src(vec![
+                UPat::var("buf"),
+                UPat::var("idx"),
+                UPat::new(Ops::CONST).cast_to(None),
+            ]),
+            |m, ctx| Some(ctx.render_index(&m["buf"], &m["idx"])),
+        ),
         cr(UPat::new(Ops::STACK).named("x"), |m, ctx| {
             let x = &m["x"];
-            let f4 = ctx.lang.float4.expect("AttributeError: float4 is None").replace("float4", &ctx.render_type(x));
+            let f4 = ctx
+                .lang
+                .float4
+                .expect("AttributeError: float4 is None")
+                .replace("float4", &ctx.render_type(x));
             let (l, r) = ctx.lang.float4_style;
-            Some(format!("{f4}{l}{}{r}", x.src().iter().map(|y| ctx.get(y)).collect::<Vec<_>>().join(",")))
+            Some(format!(
+                "{f4}{l}{}{r}",
+                x.src()
+                    .iter()
+                    .map(|y| ctx.get(y))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ))
         }),
         // load/store
-        cr(UPat::new(Ops::LOAD).src(vec![UPat::var("bidx")]), |m, ctx| Some(format!("({})", ctx.render_access(&m["bidx"])))),
-        cr(UPat::new(Ops::LOAD).src(vec![UPat::var("bidx"), UPat::var("var"), UPat::var("gate")]), |m, ctx| {
-            Some(format!("({}?{}:{})", ctx.get(&m["gate"]), ctx.render_access(&m["bidx"]), ctx.get(&m["var"])))
-        }),
-        cr(UPat::new(Ops::STORE).src(vec![UPat::var("bidx"), UPat::var("var")]), |m, ctx| {
-            Some(format!("{} = {};", ctx.render_access(&m["bidx"]), ctx.get(&m["var"])))
-        }),
+        cr(
+            UPat::new(Ops::LOAD).src(vec![UPat::var("bidx")]),
+            |m, ctx| Some(format!("({})", ctx.render_access(&m["bidx"]))),
+        ),
+        cr(
+            UPat::new(Ops::LOAD).src(vec![UPat::var("bidx"), UPat::var("var"), UPat::var("gate")]),
+            |m, ctx| {
+                Some(format!(
+                    "({}?{}:{})",
+                    ctx.get(&m["gate"]),
+                    ctx.render_access(&m["bidx"]),
+                    ctx.get(&m["var"])
+                ))
+            },
+        ),
+        cr(
+            UPat::new(Ops::STORE).src(vec![UPat::var("bidx"), UPat::var("var")]),
+            |m, ctx| {
+                Some(format!(
+                    "{} = {};",
+                    ctx.render_access(&m["bidx"]),
+                    ctx.get(&m["var"])
+                ))
+            },
+        ),
         // alu/gep
-        cr(UPat::new(Ops::WMMA).named("x"), |m: &Captures, ctx: &CCtx| {
-            let x = &m["x"];
-            Some(format!("__{}({}, {}, {})", wmma_name(x), ctx.get(&x.src()[0]), ctx.get(&x.src()[1]), ctx.get(&x.src()[2])))
-        }),
+        cr(
+            UPat::new(Ops::WMMA).named("x"),
+            |m: &Captures, ctx: &CCtx| {
+                let x = &m["x"];
+                Some(format!(
+                    "__{}({}, {}, {})",
+                    wmma_name(x),
+                    ctx.get(&x.src()[0]),
+                    ctx.get(&x.src()[1]),
+                    ctx.get(&x.src()[2])
+                ))
+            },
+        ),
         cr(UPat::opset(alu_ops).named("x"), |m, ctx| {
             let x = &m["x"];
             let strip_op = matches!(x.op(), Ops::ADD | Ops::MUL | Ops::XOR | Ops::OR | Ops::AND);
@@ -423,7 +641,10 @@ pub fn base_rewrite() -> StrMatcher<CCtx> {
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
-                    if v.op() == x.op() && strip_op && (i == 0 || !dtypes::SINTS.contains(&x.dtype())) {
+                    if v.op() == x.op()
+                        && strip_op
+                        && (i == 0 || !dtypes::SINTS.contains(&x.dtype()))
+                    {
                         strip_parens(ctx.get(v))
                     } else {
                         ctx.get(v).to_string()
@@ -433,32 +654,59 @@ pub fn base_rewrite() -> StrMatcher<CCtx> {
             Some(ctx.code_for_op(x.op(), &args, x.dtype()))
         }),
         // call native code or an external function by symbol: the NATIVE body names the callee, the srcs are the args and set the types
-        cr(UPat::new(Ops::CALL).src(vec![UPat::new(Ops::NATIVE).named("f")]).allow_any_len().named("x"), |m, ctx| {
-            let (x, f) = (&m["x"], &m["f"]);
-            let native = f.arg().as_native();
-            let code = native.code.as_str();
-            let args = &x.src()[1..];
-            if native.fmt {
-                return Some(py_format(code, &args.iter().map(|y| ctx.get(y).to_string()).collect::<Vec<_>>()));
-            }
-            Some(format!(
-                "(({}{}(*)({}))({code}))({}){}",
-                ctx.lang.abi,
-                ctx.render_dtype(x.dtype()),
-                args.iter().map(|y| ctx.render_type(y)).collect::<Vec<_>>().join(", "),
-                args.iter().map(|y| format!("({})({})", ctx.render_type(y), ctx.get(y))).collect::<Vec<_>>().join(", "),
-                if x.dtype() == Void { ";" } else { "" }
-            ))
-        }),
+        cr(
+            UPat::new(Ops::CALL)
+                .src(vec![UPat::new(Ops::NATIVE).named("f")])
+                .allow_any_len()
+                .named("x"),
+            |m, ctx| {
+                let (x, f) = (&m["x"], &m["f"]);
+                let native = f.arg().as_native();
+                let code = native.code.as_str();
+                let args = &x.src()[1..];
+                if native.fmt {
+                    return Some(py_format(
+                        code,
+                        &args
+                            .iter()
+                            .map(|y| ctx.get(y).to_string())
+                            .collect::<Vec<_>>(),
+                    ));
+                }
+                Some(format!(
+                    "(({}{}(*)({}))({code}))({}){}",
+                    ctx.lang.abi,
+                    ctx.render_dtype(x.dtype()),
+                    args.iter()
+                        .map(|y| ctx.render_type(y))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    args.iter()
+                        .map(|y| format!("({})({})", ctx.render_type(y), ctx.get(y)))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if x.dtype() == Void { ";" } else { "" }
+                ))
+            },
+        ),
         // call to PROGRAM links BINARY at runtime, call to LINEAR renders the call in SOURCE
-        cr(UPat::new(Ops::CALL), |_, _| panic!("not ported yet: rendering a CALL to a PROGRAM or LINEAR")),
+        cr(UPat::new(Ops::CALL), |_, _| {
+            panic!("not ported yet: rendering a CALL to a PROGRAM or LINEAR")
+        }),
     ])
 }
 
+/// `_render`'s result: the function name, the kernel's lines and its buffers (name, (buffer, mutable)).
+type Rendered = (String, Vec<String>, Vec<(String, (UOp, bool))>);
+
 impl CStyleLanguage {
     /// `_render(uops)`: the function name, the kernel's lines and its buffers.
-    fn _render(self: &Rc<Self>, ren: &Renderer, uops: &[UOp]) -> (String, Vec<String>, Vec<(String, (UOp, bool))>) {
-        let mut ctx = CCtx { lang: self.clone(), ren: ren.clone(), r: HashMap::new() };
+    fn _render(self: &Rc<Self>, ren: &Renderer, uops: &[UOp]) -> Rendered {
+        let mut ctx = CCtx {
+            lang: self.clone(),
+            ren: ren.clone(),
+            r: HashMap::new(),
+        };
         let mut child_count: HashMap<UOp, usize> = HashMap::new();
         for ru in uops {
             for v in ru.src() {
@@ -466,10 +714,17 @@ impl CStyleLanguage {
             }
         }
         // find which PARAMs are stored to with a single toposort
-        let stores: Vec<UOp> = uops.iter().filter(|u| u.op() == Ops::STORE).map(|u| u.src()[0].clone()).collect();
+        let stores: Vec<UOp> = uops
+            .iter()
+            .filter(|u| u.op() == Ops::STORE)
+            .map(|u| u.src()[0].clone())
+            .collect();
         let gate = |u: &UOp| !matches!(u.op(), Ops::END | Ops::BACKEDGE);
-        let writable: std::collections::HashSet<UOp> =
-            UOp::sink(stores, Arg::None).toposort_gated(Some(&gate), false).into_iter().filter(|u| u.op() == Ops::PARAM).collect();
+        let writable: std::collections::HashSet<UOp> = UOp::sink(stores, Arg::None)
+            .toposort_gated(Some(&gate), false)
+            .into_iter()
+            .filter(|u| u.op() == Ops::PARAM)
+            .collect();
         let mut bufs: Vec<(String, (UOp, bool))> = vec![];
         let mut kernel: Vec<String> = vec![];
         let mut depth: usize = 1;
@@ -500,8 +755,15 @@ impl CStyleLanguage {
             }
             if op == Ops::PARAM {
                 let p = u.arg().as_param();
-                let base = p.name.as_ref().map(|n| n.replace(':', "_")).unwrap_or_else(|| format!("data{}", p.slot));
-                let nm = format!("{base}_{}", u.shape().iter().map(sint_str).collect::<Vec<_>>().join("_"));
+                let base = p
+                    .name
+                    .as_ref()
+                    .map(|n| n.replace(':', "_"))
+                    .unwrap_or_else(|| format!("data{}", p.slot));
+                let nm = format!(
+                    "{base}_{}",
+                    u.shape().iter().map(sint_str).collect::<Vec<_>>().join("_")
+                );
                 ctx.r.insert(u.clone(), nm.clone());
                 bufs.push((nm, (u.clone(), writable.contains(u))));
                 continue;
@@ -512,7 +774,10 @@ impl CStyleLanguage {
             if op == Ops::SPECIAL {
                 ctx.r.insert(u.clone(), u.arg().as_str().to_string());
             } else if op == Ops::RANGE {
-                ctx.r.insert(u.clone(), format!("{}idx{}", u.axis_type().letter(), range_str(u)));
+                ctx.r.insert(
+                    u.clone(),
+                    format!("{}idx{}", u.axis_type().letter(), range_str(u)),
+                );
             } else {
                 let p = match op {
                     Ops::WMMA => "wmma",
@@ -523,11 +788,20 @@ impl CStyleLanguage {
                     _ => "alu",
                 };
                 prefix = Some(p);
-                ctx.r.insert(u.clone(), format!("{p}{}", c.get(p).copied().unwrap_or(0)));
+                ctx.r
+                    .insert(u.clone(), format!("{p}{}", c.get(p).copied().unwrap_or(0)));
             }
 
             let l = self.string_rewrite.rewrite(u, &ctx).unwrap_or_else(|| {
-                panic!("failed to render {op} {} {:?} {}", u.dtype(), u.src().iter().map(|x| (x.op(), x.dtype())).collect::<Vec<_>>(), u.arg().repr())
+                panic!(
+                    "failed to render {op} {} {:?} {}",
+                    u.dtype(),
+                    u.src()
+                        .iter()
+                        .map(|x| (x.op(), x.dtype()))
+                        .collect::<Vec<_>>(),
+                    u.arg().repr()
+                )
             });
 
             if matches!(op, Ops::ENDIF | Ops::END | Ops::BACKEDGE) {
@@ -538,24 +812,43 @@ impl CStyleLanguage {
             let inline = (op != Ops::CAST || u.max_numel() == 1)
                 && ((op == Ops::CAST && u.src()[0].op() == Ops::CONST)
                     || matches!(op, Ops::INDEX | Ops::SHRINK | Ops::REFPARAM)
-                    || (op == Ops::CALL && u.body().op() == Ops::NATIVE && u.body().arg().as_native().fmt && u.arg().as_call().inline)
-                    || (op == Ops::LOAD && u.src()[0].addrspace() == Some(AddrSpace::Reg) && cc == 1)
-                    || (matches!(op, Ops::CAST | Ops::BITCAST) && matches!(a, Some(AddrSpace::Global | AddrSpace::Local)))
-                    || ((op == Ops::STACK || (group::ALU.contains(op) && op != Ops::WHERE) || matches!(op, Ops::CAST | Ops::BITCAST))
+                    || (op == Ops::CALL
+                        && u.body().op() == Ops::NATIVE
+                        && u.body().arg().as_native().fmt
+                        && u.arg().as_call().inline)
+                    || (op == Ops::LOAD
+                        && u.src()[0].addrspace() == Some(AddrSpace::Reg)
+                        && cc == 1)
+                    || (matches!(op, Ops::CAST | Ops::BITCAST)
+                        && matches!(a, Some(AddrSpace::Global | AddrSpace::Local)))
+                    || ((op == Ops::STACK
+                        || (group::ALU.contains(op) && op != Ops::WHERE)
+                        || matches!(op, Ops::CAST | Ops::BITCAST))
                         && cc == 1
                         && !expand_ssa));
             if inline {
                 ctx.r.insert(u.clone(), l);
             } else {
                 let mut l = l;
-                if !matches!(op, Ops::RANGE | Ops::BUFFER | Ops::BINARY) && u.dtype() != DType::Void {
-                    l = format!("{} {} = {l}{}", ctx.render_type(u), ctx.get(u), if op != Ops::SPECIAL { ";" } else { "" });
+                if !matches!(op, Ops::RANGE | Ops::BUFFER | Ops::BINARY) && u.dtype() != DType::Void
+                {
+                    l = format!(
+                        "{} {} = {l}{}",
+                        ctx.render_type(u),
+                        ctx.get(u),
+                        if op != Ops::SPECIAL { ";" } else { "" }
+                    );
                 } else if op == Ops::CAST {
                     // a discarded value renders as a bare statement
                     l.push(';');
                 }
                 let ind = "  ".repeat(depth);
-                kernel.push(l.split('\n').map(|line| format!("{ind}{line}")).collect::<Vec<_>>().join("\n"));
+                kernel.push(
+                    l.split('\n')
+                        .map(|line| format!("{ind}{line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
                 if let Some(p) = prefix {
                     // if it was used, increment
                     *c.entry(p).or_default() += 1;
@@ -569,9 +862,20 @@ impl CStyleLanguage {
     }
 
     /// `CStyleLanguage.render_kernel`
-    fn render_kernel_base(&self, ctx: &CCtx, function_name: &str, kernel: &[String], bufs: &[(String, (UOp, bool))], uops: &[UOp], prefix: Option<&[String]>) -> String {
+    fn render_kernel_base(
+        &self,
+        ctx: &CCtx,
+        function_name: &str,
+        kernel: &[String],
+        bufs: &[(String, (UOp, bool))],
+        uops: &[UOp],
+        prefix: Option<&[String]>,
+    ) -> String {
         let mut tmp = "";
-        if bufs.iter().any(|(_, (u, _))| u.shape_opt().is_some_and(|s| is_image_shape_sint(&s))) {
+        if bufs
+            .iter()
+            .any(|(_, (u, _))| u.shape_opt().is_some_and(|s| is_image_shape_sint(&s)))
+        {
             tmp = "const sampler_t smp = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP | CLK_FILTER_NEAREST;\n";
         }
         let buftypes: Vec<(String, String)> = bufs
@@ -582,20 +886,33 @@ impl CStyleLanguage {
                 let sh = u.shape_opt();
                 let t = format!(
                     "{}{}{}{}",
-                    if u.arg().as_param().volatile { "volatile " } else { "" },
+                    if u.arg().as_param().volatile {
+                        "volatile "
+                    } else {
+                        ""
+                    },
                     if alu { self.var_prefix } else { "" },
                     ctx.render_dtype_full(u.dtype(), 1, a, *mutable, !alu, sh.as_deref()),
-                    if alu { self.var_suffix } else { self.buffer_suffix }
+                    if alu {
+                        self.var_suffix
+                    } else {
+                        self.buffer_suffix
+                    }
                 );
                 (name.clone(), t)
             })
             .collect();
-        let launch_bounds: i128 = uops.iter().filter(|u| u.op() == Ops::SPECIAL && u.arg().as_str().starts_with('l')).map(|u| u.src()[0].vmax().as_int()).product();
+        let launch_bounds: i128 = uops
+            .iter()
+            .filter(|u| u.op() == Ops::SPECIAL && u.arg().as_str().starts_with('l'))
+            .map(|u| u.src()[0].vmax().as_int())
+            .product();
         let mut args: Vec<String> = buftypes.iter().map(|(n, t)| format!("{t} {n}")).collect();
         args.extend(self.extra_args.iter().map(|s| s.to_string()));
         let prg = format!(
             "{} {function_name}({}) {{\n{tmp}{}\n}}",
-            self.kernel_typedef.replace("{launch_bounds}", &launch_bounds.to_string()),
+            self.kernel_typedef
+                .replace("{launch_bounds}", &launch_bounds.to_string()),
             args.join(", "),
             kernel.join("\n")
         );
@@ -609,7 +926,11 @@ impl CStyleLanguage {
     fn uops_to_dtypes(uops: &[UOp]) -> Vec<(DType, i128)> {
         dedup(
             uops.iter()
-                .filter(|u| matches!(u.addrspace(), Some(AddrSpace::Alu) | None) && u.dtype() != DType::Void && u.shape_opt().is_some())
+                .filter(|u| {
+                    matches!(u.addrspace(), Some(AddrSpace::Alu) | None)
+                        && u.dtype() != DType::Void
+                        && u.shape_opt().is_some()
+                })
                 .map(|u| (u.dtype(), u.max_numel())),
         )
     }
@@ -621,16 +942,31 @@ impl CStyleLanguage {
         let n = &NMS[..count as usize];
         format!(
             "typedef {scal} {vec} __attribute__((ext_vector_type({count})));\nstatic inline __attribute__((device)) {vec} make_{vec}({}) {{ return {{ {} }}; }}",
-            n.iter().map(|x| format!("{scal} {x}")).collect::<Vec<_>>().join(", "),
+            n.iter()
+                .map(|x| format!("{scal} {x}"))
+                .collect::<Vec<_>>()
+                .join(", "),
             n.join(", ")
         )
     }
 
     /// `HIPRenderer.render_kernel`
-    fn hip_render_kernel(&self, ctx: &CCtx, function_name: &str, kernel: &[String], bufs: &[(String, (UOp, bool))], uops: &[UOp], prefix: Option<&[String]>) -> String {
+    fn hip_render_kernel(
+        &self,
+        ctx: &CCtx,
+        function_name: &str,
+        kernel: &[String],
+        bufs: &[(String, (UOp, bool))],
+        uops: &[UOp],
+        prefix: Option<&[String]>,
+    ) -> String {
         let mut defines: Vec<String> = vec![];
         let used_dtypes = Self::uops_to_dtypes(uops);
-        if uops.iter().any(|u| u.op() == Ops::CAST && u.src()[0].op() == Ops::CONST && !u.src()[0].val().as_float().is_finite()) {
+        if uops.iter().any(|u| {
+            u.op() == Ops::CAST
+                && u.src()[0].op() == Ops::CONST
+                && !u.src()[0].val().as_float().is_finite()
+        }) {
             defines.push("#define INFINITY (__builtin_inff())".into());
             defines.push("#define NAN (__builtin_nanf(\"\"))".into());
         }
@@ -638,7 +974,12 @@ impl CStyleLanguage {
         if uops.iter().any(|u| u.op() == Ops::SPECIAL) {
             defines.push("typedef long unsigned int size_t;".into());
             for name in ["local_id", "group_id", "local_size"] {
-                decls.push((format!("__ockl_get_{name}"), "unsigned int".into(), "size_t".into(), "const"));
+                decls.push((
+                    format!("__ockl_get_{name}"),
+                    "unsigned int".into(),
+                    "size_t".into(),
+                    "const",
+                ));
             }
         }
         for (op, dt) in dedup(uops.iter().map(|u| (u.op(), u.dtype()))) {
@@ -651,7 +992,12 @@ impl CStyleLanguage {
                 _ => continue,
             };
             if matches!(dt, DType::F16 | DType::F32 | DType::F64) {
-                decls.push((format!("__ocml_{name}_f{}", dt.bitsize()), ctx.render_dtype(dt), ctx.render_dtype(dt), atr));
+                decls.push((
+                    format!("__ocml_{name}_f{}", dt.bitsize()),
+                    ctx.render_dtype(dt),
+                    ctx.render_dtype(dt),
+                    atr,
+                ));
             }
         }
         if used_dtypes.iter().any(|(dt, _)| *dt == DType::F16) {
@@ -661,12 +1007,25 @@ impl CStyleLanguage {
             defines.push("typedef unsigned char hip_bf8;".into());
             defines.push("typedef unsigned char hip_fp8;".into());
         }
-        if uops.iter().any(|u| u.op() == Ops::CAST && dtypes::FP8S.contains(&u.dtype()) && (u.src()[0].dtype() == DType::F32 || u.src()[0].op() == Ops::CONST)) {
-            panic!("not ported yet: f32_to_fp8 (no native fp8 on {})", ctx.ren.target.arch);
+        if uops.iter().any(|u| {
+            u.op() == Ops::CAST
+                && dtypes::FP8S.contains(&u.dtype())
+                && (u.src()[0].dtype() == DType::F32 || u.src()[0].op() == Ops::CONST)
+        }) {
+            panic!(
+                "not ported yet: f32_to_fp8 (no native fp8 on {})",
+                ctx.ren.target.arch
+            );
         }
         for (meth, dti, dto, atr) in decls {
-            let a = if atr.is_empty() { String::new() } else { format!(", {atr}") };
-            defines.push(format!("extern \"C\" __attribute__((device{a})) {dto} {meth}({dti});"));
+            let a = if atr.is_empty() {
+                String::new()
+            } else {
+                format!(", {atr}")
+            };
+            defines.push(format!(
+                "extern \"C\" __attribute__((device{a})) {dto} {meth}({dti});"
+            ));
         }
         for (dt, count) in &used_dtypes {
             if *count > 1 {
@@ -693,9 +1052,20 @@ impl CStyleLanguage {
                     g = if is_rdna4 { "_gfx12" } else { "" }
                 ));
             } else if is_rdna4 {
-                defines.push(format!("#define __{name} __builtin_amdgcn_wmma_{}_16x16x16_{}_w32_gfx12", type_map(dtype_out), type_map(dtype_in)));
+                defines.push(format!(
+                    "#define __{name} __builtin_amdgcn_wmma_{}_16x16x16_{}_w32_gfx12",
+                    type_map(dtype_out),
+                    type_map(dtype_in)
+                ));
             } else if dtype_out == DType::F32 {
-                defines.push(format!("#define __{name} __builtin_amdgcn_wmma_f32_16x16x16_{}_w32", if dtype_in == DType::F16 { "f16" } else { "bf16" }));
+                defines.push(format!(
+                    "#define __{name} __builtin_amdgcn_wmma_f32_16x16x16_{}_w32",
+                    if dtype_in == DType::F16 {
+                        "f16"
+                    } else {
+                        "bf16"
+                    }
+                ));
             } else {
                 defines.push(format!(
                     "static inline __attribute__((device)) half8 __{name}(half16 a, half16 b, half8 c) {{\n  half16 c_frag = {{}}; half8 d; for (int n = 0; n < 8; n++) {{ c_frag[n*2] = c[n]; }}\n  c_frag = __builtin_amdgcn_wmma_f16_16x16x16_f16_w32(a, b, c_frag, false);\n  for (int n = 0; n < 8; n++) {{ d[n] = c_frag[n*2]; }} return d;\n}}"
@@ -717,14 +1087,32 @@ impl CStyleLanguage {
             1
         };
         let vec = ctx.render_dtype_full(dt, count, Some(AddrSpace::Reg), true, false, None);
-        format!("typedef {} {vec} __attribute__((aligned({alignment}),ext_vector_type({count})));", ctx.render_dtype(dt))
+        format!(
+            "typedef {} {vec} __attribute__((aligned({alignment}),ext_vector_type({count})));",
+            ctx.render_dtype(dt)
+        )
     }
 
     /// `ClangRenderer.render_kernel`: the vector typedefs, the function and an empty `_render_entry`
-    fn clang_render_kernel(&self, ctx: &CCtx, function_name: &str, kernel: &[String], bufs: &[(String, (UOp, bool))], uops: &[UOp], prefix: Option<&[String]>) -> String {
-        let defines: Vec<String> =
-            Self::uops_to_dtypes(uops).into_iter().filter(|(_, c)| *c > 1).map(|(dt, c)| Self::clang_render_vector_prefix(ctx, dt, c)).collect();
-        format!("{}\n{}\n", defines.join("\n"), self.render_kernel_base(ctx, function_name, kernel, bufs, uops, prefix))
+    fn clang_render_kernel(
+        &self,
+        ctx: &CCtx,
+        function_name: &str,
+        kernel: &[String],
+        bufs: &[(String, (UOp, bool))],
+        uops: &[UOp],
+        prefix: Option<&[String]>,
+    ) -> String {
+        let defines: Vec<String> = Self::uops_to_dtypes(uops)
+            .into_iter()
+            .filter(|(_, c)| *c > 1)
+            .map(|(dt, c)| Self::clang_render_vector_prefix(ctx, dt, c))
+            .collect();
+        format!(
+            "{}\n{}\n",
+            defines.join("\n"),
+            self.render_kernel_base(ctx, function_name, kernel, bufs, uops, prefix)
+        )
     }
 
     /// `render(uops)`: the kernel's source.
@@ -733,10 +1121,17 @@ impl CStyleLanguage {
             UOp::sink(uops.to_vec(), Arg::None)
                 .toposort_gated(None, ren.inline_prefix.is_some())
                 .into_iter()
-                .filter(|u| u.op() == Ops::CALL && !(u.body().op() == Ops::NATIVE && u.body().arg().as_native().fmt))
+                .filter(|u| {
+                    u.op() == Ops::CALL
+                        && !(u.body().op() == Ops::NATIVE && u.body().arg().as_native().fmt)
+                })
                 .map(|u| u.body()),
         );
-        let ctx = CCtx { lang: self.clone(), ren: ren.clone(), r: HashMap::new() };
+        let ctx = CCtx {
+            lang: self.clone(),
+            ren: ren.clone(),
+            r: HashMap::new(),
+        };
         let prefix: Vec<String> = bodies
             .iter()
             .map(|b| match b.op() {
@@ -781,10 +1176,20 @@ const CSTYLE_CODE_FOR_OP: [Ops; 20] = [
 /// ops that wrap compute in uint and narrow after
 pub fn pm_narrow_uint() -> PatternMatcher {
     PatternMatcher::new(vec![rule(
-        UPat::ops(&[Ops::ADD, Ops::SUB, Ops::MUL, Ops::NEG, Ops::SHL, Ops::MULACC]).dtypes(&[DType::U8, DType::U16]).named("x"),
+        UPat::ops(&[
+            Ops::ADD,
+            Ops::SUB,
+            Ops::MUL,
+            Ops::NEG,
+            Ops::SHL,
+            Ops::MULACC,
+        ])
+        .dtypes(&[DType::U8, DType::U16])
+        .named("x"),
         |m, _| {
             let x = &m["x"];
-            x.with_src(x.src().iter().map(|s| s.cast(DType::U32)).collect()).cast(x.dtype())
+            x.with_src(x.src().iter().map(|s| s.cast(DType::U32)).collect())
+                .cast(x.dtype())
         },
     )])
 }
@@ -793,25 +1198,48 @@ pub fn pm_narrow_uint() -> PatternMatcher {
 pub fn create_non_native_float_pats(dts: &[DType], casting: bool) -> PatternMatcher {
     let d1: Rc<[DType]> = dts.into();
     // an emulated op computes in float on its operands at their meet, a weak CONST commits there first
-    let mut patterns = PatternMatcher::new(vec![rule(UPat::opset(group::ALU.minus(super::super::uop::OpSet::of(&[Ops::WHERE]))).named("x"), move |m, _| {
-        let x = &m["x"];
-        let dt = promo_dtype(x.src());
-        if !d1.contains(&dt) {
-            return None;
-        }
-        Some(x.with_src(x.src().iter().map(|s| s.ccast(dt).cast(DType::F32)).collect()).cast(x.dtype()))
-    })]);
+    let mut patterns = PatternMatcher::new(vec![rule(
+        UPat::opset(group::ALU.minus(super::super::uop::OpSet::of(&[Ops::WHERE]))).named("x"),
+        move |m, _| {
+            let x = &m["x"];
+            let dt = promo_dtype(x.src());
+            if !d1.contains(&dt) {
+                return None;
+            }
+            Some(
+                x.with_src(
+                    x.src()
+                        .iter()
+                        .map(|s| s.ccast(dt).cast(DType::F32))
+                        .collect(),
+                )
+                .cast(x.dtype()),
+            )
+        },
+    )]);
     if casting {
         // add float intermediate casting
         patterns = patterns.plus(&PatternMatcher::new(vec![
-            rule(UPat::new(Ops::CAST).dtypes(dts).src(vec![UPat::var("x")]).named("y"), |m, _| {
-                let (x, y) = (&m["x"], &m["y"]);
-                (x.dtype() != DType::F32 && x.op() != Ops::CONST).then(|| x.cast(DType::F32).cast(y.dtype()))
-            }),
-            rule(UPat::new(Ops::CAST).named("x").src(vec![UPat::var_dt("y", dts)]), |m, _| {
-                let (x, y) = (&m["x"], &m["y"]);
-                (x.dtype() != DType::F32).then(|| y.cast(DType::F32).cast(x.dtype()))
-            }),
+            rule(
+                UPat::new(Ops::CAST)
+                    .dtypes(dts)
+                    .src(vec![UPat::var("x")])
+                    .named("y"),
+                |m, _| {
+                    let (x, y) = (&m["x"], &m["y"]);
+                    (x.dtype() != DType::F32 && x.op() != Ops::CONST)
+                        .then(|| x.cast(DType::F32).cast(y.dtype()))
+                },
+            ),
+            rule(
+                UPat::new(Ops::CAST)
+                    .named("x")
+                    .src(vec![UPat::var_dt("y", dts)]),
+                |m, _| {
+                    let (x, y) = (&m["x"], &m["y"]);
+                    (x.dtype() != DType::F32).then(|| y.cast(DType::F32).cast(x.dtype()))
+                },
+            ),
         ]));
     }
     patterns
@@ -819,11 +1247,16 @@ pub fn create_non_native_float_pats(dts: &[DType], casting: bool) -> PatternMatc
 
 /// `cast_float_to_bf16(x)`: round to nearest even, keeping NaN quiet
 pub fn cast_float_to_bf16(x: &UOp) -> UOp {
-    assert!(x.dtype() == DType::F32, "cast float -> bf16 must start with float");
+    assert!(
+        x.dtype() == DType::F32,
+        "cast float -> bf16 must start with float"
+    );
     let x = x.bitcast(DType::U32);
     let x = x.neg().bitwise_and(0x7f800000).ne_(0).where_(
-        &x.add(&x.rshift(16).bitwise_and(1)).add(0x7fff),
-        &x.bitwise_and(0xffff).ne_(0).where_(&x.bitwise_or(0x10000), &x),
+        x.add(x.rshift(16).bitwise_and(1)).add(0x7fff),
+        x.bitwise_and(0xffff)
+            .ne_(0)
+            .where_(x.bitwise_or(0x10000), &x),
     );
     x.rshift(16).cast(DType::U16).bitcast(DType::BF16)
 }
@@ -831,10 +1264,26 @@ pub fn cast_float_to_bf16(x: &UOp) -> UOp {
 /// `pm_manual_bf16_cast`: bfloat16 casts by bits, shared by the LLVM, Clang and AMD renderers to avoid compiler intrinsics
 pub fn pm_manual_bf16_cast() -> PatternMatcher {
     PatternMatcher::new(vec![
-        rule(UPat::new(Ops::CAST).dtype(DType::F32).src(vec![UPat::var_dt("x", &[DType::BF16])]), |m, _| {
-            Some(m["x"].bitcast(DType::U16).cast(DType::U32).lshift(16).bitcast(DType::F32))
-        }),
-        rule(UPat::new(Ops::CAST).dtype(DType::BF16).src(vec![UPat::var_dt("x", &[DType::F32])]), |m, _| Some(cast_float_to_bf16(&m["x"]))),
+        rule(
+            UPat::new(Ops::CAST)
+                .dtype(DType::F32)
+                .src(vec![UPat::var_dt("x", &[DType::BF16])]),
+            |m, _| {
+                Some(
+                    m["x"]
+                        .bitcast(DType::U16)
+                        .cast(DType::U32)
+                        .lshift(16)
+                        .bitcast(DType::F32),
+                )
+            },
+        ),
+        rule(
+            UPat::new(Ops::CAST)
+                .dtype(DType::BF16)
+                .src(vec![UPat::var_dt("x", &[DType::F32])]),
+            |m, _| Some(cast_float_to_bf16(&m["x"])),
+        ),
     ])
 }
 
@@ -861,13 +1310,18 @@ pub fn clang_renderer(target: Target) -> Renderer {
         string_rewrite: base_rewrite(),
     };
     // CStyleLanguage's code_for_op less EXP2, SIN, LOG2 and RECIP, with CMPEQ, then FDIV
-    let mut code_for_op: Vec<Ops> = CSTYLE_CODE_FOR_OP.iter().copied().filter(|o| !matches!(o, Ops::EXP2 | Ops::SIN | Ops::LOG2 | Ops::RECIP)).collect();
+    let mut code_for_op: Vec<Ops> = CSTYLE_CODE_FOR_OP
+        .iter()
+        .copied()
+        .filter(|o| !matches!(o, Ops::EXP2 | Ops::SIN | Ops::LOG2 | Ops::RECIP))
+        .collect();
     code_for_op.push(Ops::CMPEQ);
     code_for_op.push(Ops::FDIV);
     // LLVM legalizes a double to half cast on CPUs without native fp16 into a compiler-rt libcall
-    let f64_to_f16 = PatternMatcher::new(vec![rule(UPat::var_dt("x", &[DType::F64]).cast_to(Some(&[DType::F16])), |m, _| {
-        Some(m["x"].cast(DType::F32).cast(DType::F16))
-    })]);
+    let f64_to_f16 = PatternMatcher::new(vec![rule(
+        UPat::var_dt("x", &[DType::F64]).cast_to(Some(&[DType::F16])),
+        |m, _| Some(m["x"].cast(DType::F32).cast(DType::F16)),
+    )]);
     let compiler = super::compilers::clang(&target.arch);
     Renderer {
         target,
@@ -880,7 +1334,12 @@ pub fn clang_renderer(target: Target) -> Renderer {
         local_max: Some(vec![0x8FFFFFFF; 3]),
         global_prod_max: None,
         shared_max: 32768,
-        extra_matcher: Some(f64_to_f16.plus(&pm_narrow_uint()).plus(&create_non_native_float_pats(&[DType::BF16], true)).plus(&pm_manual_bf16_cast())),
+        extra_matcher: Some(
+            f64_to_f16
+                .plus(&pm_narrow_uint())
+                .plus(&create_non_native_float_pats(&[DType::BF16], true))
+                .plus(&pm_manual_bf16_cast()),
+        ),
         packed_args: true,
         code_for_op,
         compiler,
@@ -906,7 +1365,11 @@ pub fn amd_fp8s(arch: &str) -> &'static [DType] {
 /// `HIPRenderer(target)`.
 pub fn hip_renderer(target: Target) -> Renderer {
     // the CDNA wmma string rules, the fp8 casts and `tc.pm_wmma_fp8` are not ported: gfx1151 has no native fp8
-    assert!(!is_cdna(&target.arch) && amd_fp8s(&target.arch).is_empty(), "not ported yet: HIPRenderer for {}", target.arch);
+    assert!(
+        !is_cdna(&target.arch) && amd_fp8s(&target.arch).is_empty(),
+        "not ported yet: HIPRenderer for {}",
+        target.arch
+    );
     let mut non_native = vec![DType::BF16];
     non_native.extend(dtypes::FP8S);
     let lang = CStyleLanguage {
@@ -929,8 +1392,15 @@ pub fn hip_renderer(target: Target) -> Renderer {
         dialect: Dialect::Hip,
         // a LOAD flagged nontemporal renders as the cache-bypassing builtin (only used on global loads)
         string_rewrite: StrMatcher::new(vec![cr(
-            UPat::new(Ops::LOAD).arg(Arg::str("nontemporal")).src(vec![UPat::var("bidx")]),
-            |m: &Captures, ctx: &CCtx| Some(format!("__builtin_nontemporal_load({})", ctx.render_ptr(&m["bidx"]))),
+            UPat::new(Ops::LOAD)
+                .arg(Arg::str("nontemporal"))
+                .src(vec![UPat::var("bidx")]),
+            |m: &Captures, ctx: &CCtx| {
+                Some(format!(
+                    "__builtin_nontemporal_load({})",
+                    ctx.render_ptr(&m["bidx"])
+                ))
+            },
         )])
         .plus(&base_rewrite()),
     };
@@ -949,7 +1419,9 @@ pub fn hip_renderer(target: Target) -> Renderer {
         local_max: Some(vec![0x8FFFFFFF; 3]),
         global_prod_max: Some(vec![0xFFFFFFFF; 3]),
         shared_max: 65536,
-        extra_matcher: Some(pm_narrow_uint().plus(&create_non_native_float_pats(&non_native, true))),
+        extra_matcher: Some(
+            pm_narrow_uint().plus(&create_non_native_float_pats(&non_native, true)),
+        ),
         packed_args: false,
         code_for_op,
         compiler,

@@ -27,11 +27,26 @@ pub struct Mmap {
 impl Mmap {
     pub fn anonymous(size: usize) -> Mmap {
         // SAFETY: a fresh anonymous mapping
-        let p = unsafe { libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0) };
+        let p = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
         if p == libc::MAP_FAILED {
-            panic!("OSError: mmap of {size} bytes: {}", std::io::Error::last_os_error());
+            panic!(
+                "OSError: mmap of {size} bytes: {}",
+                std::io::Error::last_os_error()
+            );
         }
-        Mmap { addr: p as u64, size }
+        Mmap {
+            addr: p as u64,
+            size,
+        }
     }
 }
 
@@ -52,20 +67,34 @@ pub struct MMIOInterface {
 impl MMIOInterface {
     /// `view(offset, size)`
     pub fn view(&self, offset: usize, size: Option<usize>) -> MMIOInterface {
-        MMIOInterface { addr: self.addr + offset as u64, nbytes: size.unwrap_or(self.nbytes - offset) }
+        MMIOInterface {
+            addr: self.addr + offset as u64,
+            nbytes: size.unwrap_or(self.nbytes - offset),
+        }
     }
     /// `self[:] = src`: Python's slice assignment requires the same length
     pub fn write(&self, offset: usize, src: &[u8]) {
-        assert!(offset + src.len() <= self.nbytes, "ValueError: memoryview assignment: lvalue and rvalue have different structures");
+        assert!(
+            offset + src.len() <= self.nbytes,
+            "ValueError: memoryview assignment: lvalue and rvalue have different structures"
+        );
         // SAFETY: the view covers [addr, addr + nbytes), which its owner keeps mapped
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), (self.addr as *mut u8).add(offset), src.len()) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr(),
+                (self.addr as *mut u8).add(offset),
+                src.len(),
+            )
+        };
     }
     /// `bytes(self[offset:offset+len])`
     pub fn read(&self, offset: usize, len: usize) -> Vec<u8> {
         assert!(offset + len <= self.nbytes);
         let mut v = vec![0u8; len];
         // SAFETY: as in write
-        unsafe { std::ptr::copy_nonoverlapping((self.addr as *const u8).add(offset), v.as_mut_ptr(), len) };
+        unsafe {
+            std::ptr::copy_nonoverlapping((self.addr as *const u8).add(offset), v.as_mut_ptr(), len)
+        };
         v
     }
 }
@@ -100,7 +129,11 @@ impl HostAllocator {
                 (self._view(m.addr, size), Some(m))
             }
         };
-        BufferStorage { buf: view.addr, meta, host: Some(view) }
+        BufferStorage {
+            buf: view.addr,
+            meta,
+            host: Some(view),
+        }
     }
 
     /// `Allocator.free` for a `nolru` buffer: `do_free`, then `_free`, which has nothing to do for local host

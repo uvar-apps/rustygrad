@@ -13,13 +13,13 @@ use super::{Ops, group};
 /// `pretty_print(x)`: the repr of a UOp, shared nodes named once.
 pub fn pretty_print(x: &UOp) -> String {
     // cache: [index, count, printed]
-    fn dfs(x: &UOp, cache: &mut HashMap<UOp, (usize, usize, bool)>, order: &mut usize) {
+    fn dfs(x: &UOp, cache: &mut HashMap<UOp, (usize, usize, bool)>) {
         for s in x.src() {
             let n = cache.len();
             let e = cache.entry(s.clone()).or_insert((n, 0, false));
             e.1 += 1;
             if e.1 == 1 {
-                dfs(s, cache, order);
+                dfs(s, cache);
             }
         }
     }
@@ -29,13 +29,25 @@ pub fn pretty_print(x: &UOp) -> String {
             return format!("{}x{}", " ".repeat(d), cx.0);
         }
         cache.get_mut(x).unwrap().2 = true;
-        let srcs: String = x.src().iter().map(|s| format!("\n{},", pp(s, cache, d + 2))).collect();
-        let named = if cx.1 > 1 { format!("x{}:=", cx.0) } else { String::new() };
-        format!("{}{named}UOp({}, arg={}, src=({srcs}))", " ".repeat(d), x.op(), x.argstr())
+        let srcs: String = x
+            .src()
+            .iter()
+            .map(|s| format!("\n{},", pp(s, cache, d + 2)))
+            .collect();
+        let named = if cx.1 > 1 {
+            format!("x{}:=", cx.0)
+        } else {
+            String::new()
+        };
+        format!(
+            "{}{named}UOp({}, arg={}, src=({srcs}))",
+            " ".repeat(d),
+            x.op(),
+            x.argstr()
+        )
     }
     let mut cache = HashMap::new();
-    let mut order = 0;
-    dfs(x, &mut cache, &mut order);
+    dfs(x, &mut cache);
     pp(x, &mut cache, 0)
 }
 
@@ -73,9 +85,19 @@ fn precedence(op: Ops) -> Option<u8> {
 
 fn strip_binary_parens(x: &UOp, left: &str, right: &str) -> String {
     let s = sym(x.op()).unwrap();
-    let Some(p) = precedence(x.op()) else { return format!("({left}{s}{right})") };
-    let l = if precedence(x.src()[0].op()).unwrap_or(99) <= p { strip_parens(left) } else { left.to_string() };
-    let r = if precedence(x.src()[1].op()).unwrap_or(99) < p { strip_parens(right) } else { right.to_string() };
+    let Some(p) = precedence(x.op()) else {
+        return format!("({left}{s}{right})");
+    };
+    let l = if precedence(x.src()[0].op()).unwrap_or(99) <= p {
+        strip_parens(left)
+    } else {
+        left.to_string()
+    };
+    let r = if precedence(x.src()[1].op()).unwrap_or(99) < p {
+        strip_parens(right)
+    } else {
+        right.to_string()
+    };
     format!("({l}{s}{r})")
 }
 
@@ -98,12 +120,23 @@ fn render_marg(ctx: &Ctx, x: &UOp) -> String {
     let pieces: Vec<String> = match x.marg() {
         MArg::Shape(s) if x.op() == Ops::PERMUTE => {
             let v: Vec<String> = s.iter().map(|a| marg_str(ctx, a)).collect();
-            return if v.len() == 1 { format!("({},)", v[0]) } else { format!("({})", v.join(", ")) };
+            return if v.len() == 1 {
+                format!("({},)", v[0])
+            } else {
+                format!("({})", v.join(", "))
+            };
         }
         MArg::Shape(s) => s.iter().map(|a| marg_str(ctx, a)).collect(),
-        MArg::Pairs(p) => p.iter().map(|(a, b)| format!("({}, {})", marg_str(ctx, a), marg_str(ctx, b))).collect(),
+        MArg::Pairs(p) => p
+            .iter()
+            .map(|(a, b)| format!("({}, {})", marg_str(ctx, a), marg_str(ctx, b)))
+            .collect(),
     };
-    if pieces.len() != 1 { format!("({})", pieces.join(",")) } else { format!("({},)", pieces[0]) }
+    if pieces.len() != 1 {
+        format!("({})", pieces.join(","))
+    } else {
+        format!("({},)", pieces[0])
+    }
 }
 
 fn render_index<'a>(srcs: impl Iterator<Item = &'a str>) -> String {
@@ -180,17 +213,33 @@ thread_local! {
 
 /// `range_str(u)`: the axis id, negative parts as `m<n>`.
 pub fn range_str(u: &UOp) -> String {
-    u.axis_id().iter().map(|&x| if x >= 0 { x.to_string() } else { format!("m{}", -x) }).collect::<Vec<_>>().join("_")
+    u.axis_id()
+        .iter()
+        .map(|&x| {
+            if x >= 0 {
+                x.to_string()
+            } else {
+                format!("m{}", -x)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 impl UOp {
     /// `render(simplify)`: the debug rendering of a UOp
     pub fn render(&self, simplify: bool) -> String {
-        let s = if simplify { self.simplify() } else { self.clone() };
+        let s = if simplify {
+            self.simplify()
+        } else {
+            self.clone()
+        };
         let mut ctx: Ctx = HashMap::new();
         RENDERER.with(|pm| {
             for u in s.toposort() {
-                let r = pm.rewrite(&u, &ctx).expect("the last rule renders anything");
+                let r = pm
+                    .rewrite(&u, &ctx)
+                    .expect("the last rule renders anything");
                 ctx.insert(u, r);
             }
         });

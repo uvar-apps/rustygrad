@@ -6,8 +6,8 @@
 
 use super::super::uop::Ops;
 use super::super::uop::ops::{
-    MArg, SBool, Shape, Sint, align_left, broadcast_axes, resolve, sbool_eval, sint_add, sint_cmp, sint_floordiv, sint_neg,
-    sint_prod, sint_sub, to_max_shape,
+    MArg, SBool, Shape, Sint, align_left, broadcast_axes, resolve, sbool_eval, sint_add, sint_cmp,
+    sint_floordiv, sint_neg, sint_prod, sint_sub, to_max_shape,
 };
 
 pub trait MovementMixin: Clone + Sized {
@@ -35,7 +35,11 @@ pub trait MovementMixin: Clone + Sized {
         if !(-m <= dim && dim < m) {
             panic!("IndexError: dim={dim} out of range [{}, {}]", -m, m - 1);
         }
-        if dim < 0 { (dim + total) as usize } else { dim as usize }
+        if dim < 0 {
+            (dim + total) as usize
+        } else {
+            dim as usize
+        }
     }
     /// `_broadcast_to(new_shape)`: shapes align right and a missing leading dim is a 1.
     fn broadcast_to(&self, new_shape: &[Sint]) -> Self {
@@ -48,14 +52,23 @@ pub trait MovementMixin: Clone + Sized {
             return self.broadcast_to(&aligned[1]).reshape(new_shape);
         }
         let aligned = align_left(&[shape.clone(), new_shape.to_vec().into()]);
-        if !aligned[0].iter().zip(new_shape).all(|(s, ns)| s == ns || *s == Sint::Int(1)) {
+        if !aligned[0]
+            .iter()
+            .zip(new_shape)
+            .all(|(s, ns)| s == ns || *s == Sint::Int(1))
+        {
             panic!("ValueError: cannot broadcast {shape:?} to new_shape={new_shape:?}");
         }
         // EXPAND only adds dims on the left: squeeze the 1s that expand, EXPAND on the left, permute back
         let n_left = new_shape.len() - shape.len();
-        let expand_at: Vec<usize> =
-            broadcast_axes(&shape, new_shape).into_iter().filter(|&i| i >= n_left).map(|i| i - n_left).collect();
-        let kept: Vec<usize> = (0..shape.len()).filter(|i| !expand_at.contains(i)).collect();
+        let expand_at: Vec<usize> = broadcast_axes(&shape, new_shape)
+            .into_iter()
+            .filter(|&i| i >= n_left)
+            .map(|i| i - n_left)
+            .collect();
+        let kept: Vec<usize> = (0..shape.len())
+            .filter(|i| !expand_at.contains(i))
+            .collect();
         let squeezed = self.reshape(&kept.iter().map(|&i| shape[i].clone()).collect::<Vec<_>>());
         let mut ex: Vec<Sint> = new_shape[..n_left].to_vec();
         ex.extend(expand_at.iter().map(|&i| new_shape[n_left + i].clone()));
@@ -76,7 +89,13 @@ pub trait MovementMixin: Clone + Sized {
         let new_shape: Vec<Sint> = aligned[0]
             .iter()
             .zip(&aligned[1])
-            .map(|(from, to)| if *to == Sint::Int(-1) { from.clone() } else { to.clone() })
+            .map(|(from, to)| {
+                if *to == Sint::Int(-1) {
+                    from.clone()
+                } else {
+                    to.clone()
+                }
+            })
             .collect();
         self.broadcast_to(&new_shape)
     }
@@ -90,9 +109,22 @@ pub trait MovementMixin: Clone + Sized {
         let mut new_shape = shape.to_vec();
         if c == 1 {
             let inferred = sint_floordiv(&sint_neg(&sint_prod(&cur)), &sint_prod(shape));
-            new_shape = shape.iter().map(|s| if *s == Sint::Int(-1) { inferred.clone() } else { s.clone() }).collect();
+            new_shape = shape
+                .iter()
+                .map(|s| {
+                    if *s == Sint::Int(-1) {
+                        inferred.clone()
+                    } else {
+                        s.clone()
+                    }
+                })
+                .collect();
         }
-        if sbool_eval(&sint_cmp(Ops::CMPNE, &sint_prod(&cur), &sint_prod(&new_shape))) {
+        if sbool_eval(&sint_cmp(
+            Ops::CMPNE,
+            &sint_prod(&cur),
+            &sint_prod(&new_shape),
+        )) {
             panic!("ValueError: size mismatch, can't reshape ({cur:?}) -> ({new_shape:?})");
         }
         self.mop(Ops::RESHAPE, MArg::Shape(new_shape))
@@ -101,7 +133,11 @@ pub trait MovementMixin: Clone + Sized {
     fn pad(&self, arg: &[Option<(Sint, Sint)>]) -> Self {
         let shape = self.shape();
         if shape.len() != arg.len() {
-            panic!("ValueError: self.ndim={} != len(arg)={}", shape.len(), arg.len());
+            panic!(
+                "ValueError: self.ndim={} != len(arg)={}",
+                shape.len(),
+                arg.len()
+            );
         }
         let pairs = arg
             .iter()
@@ -117,7 +153,11 @@ pub trait MovementMixin: Clone + Sized {
     fn shrink(&self, arg: &[Option<(Sint, Sint)>]) -> Self {
         let shape = self.shape();
         if shape.len() != arg.len() {
-            panic!("ValueError: self.ndim={} != len(arg)={}", shape.len(), arg.len());
+            panic!(
+                "ValueError: self.ndim={} != len(arg)={}",
+                shape.len(),
+                arg.len()
+            );
         }
         let pairs = arg
             .iter()
@@ -131,7 +171,12 @@ pub trait MovementMixin: Clone + Sized {
     }
     /// `shrink_to(shape)`: `None` keeps a dim.
     fn shrink_to(&self, shape: &[Option<Sint>]) -> Self {
-        self.shrink(&shape.iter().map(|ns| ns.as_ref().map(|ns| (Sint::Int(0), ns.clone()))).collect::<Vec<_>>())
+        self.shrink(
+            &shape
+                .iter()
+                .map(|ns| ns.as_ref().map(|ns| (Sint::Int(0), ns.clone())))
+                .collect::<Vec<_>>(),
+        )
     }
     /// `flatten(start_dim, end_dim)`
     fn flatten(&self, start_dim: isize, end_dim: isize) -> Self {
@@ -149,8 +194,12 @@ pub trait MovementMixin: Clone + Sized {
             None => (0..shape.len()).collect(),
             Some(ds) => ds.iter().map(|&d| self.resolve_dim(d, 0)).collect(),
         };
-        let kept: Vec<Sint> =
-            shape.iter().enumerate().filter(|(i, s)| !dims.contains(i) || **s != Sint::Int(1)).map(|(_, s)| s.clone()).collect();
+        let kept: Vec<Sint> = shape
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| !dims.contains(i) || **s != Sint::Int(1))
+            .map(|(_, s)| s.clone())
+            .collect();
         self.reshape(&kept)
     }
     /// `unflatten(dim, sizes)`
@@ -169,7 +218,15 @@ pub trait MovementMixin: Clone + Sized {
         if sorted != (0..self.ndim()).collect::<Vec<_>>() {
             panic!("RuntimeError: order is not a valid permutation, getting {order_arg:?}");
         }
-        self.mop(Ops::PERMUTE, MArg::Shape(order_arg.into_iter().map(|i| Sint::Int(i as i128)).collect()))
+        self.mop(
+            Ops::PERMUTE,
+            MArg::Shape(
+                order_arg
+                    .into_iter()
+                    .map(|i| Sint::Int(i as i128))
+                    .collect(),
+            ),
+        )
     }
 }
 

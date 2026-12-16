@@ -4,9 +4,9 @@ use super::super::dtype::{Const, DType};
 use super::super::helpers::{floordiv, floormod, py_int_set_order};
 use super::super::mixin::Operand;
 use super::super::mixin::elementwise::ElementwiseMixin;
+use super::Ops;
 use super::ops::UOp;
 use super::pattern::{PatternMatcher, UPat, rule};
-use super::Ops;
 
 /// Python's `sum(items)`: `0 + items[0] + items[1] ...`, the int 0 when there are none.
 pub fn py_sum(items: &[UOp]) -> Operand<UOp> {
@@ -67,7 +67,7 @@ fn fold_divmod_general_uncached(d: &UOp) -> Option<UOp> {
     if d.op() == Ops::MOD {
         let xdiv = x.floordiv(y);
         if xdiv.vmin() == xdiv.vmax() {
-            return Some(x.sub(&y.mul_rev(xdiv.vmin())));
+            return Some(x.sub(y.mul_rev(xdiv.vmin())));
         }
     }
 
@@ -115,8 +115,11 @@ fn fold_divmod_general_uncached(d: &UOp) -> Option<UOp> {
 
         // Shared decomposition for folding rules
         let factors: Vec<i128> = uops_no_const.iter().map(UOp::const_factor).collect();
-        let terms: Vec<UOp> =
-            uops_no_const.iter().zip(&factors).map(|(u, &f)| u.divides(f).expect("a term divides by its const factor")).collect();
+        let terms: Vec<UOp> = uops_no_const
+            .iter()
+            .zip(&factors)
+            .map(|(u, &f)| u.divides(f).expect("a term divides by its const factor"))
+            .collect();
 
         // fold_divmod_congruence: fold if a is congruent to an expression whose range is between 0 and c
         // each term takes the remainder r or r-c with the smaller abs, keeping the range narrow
@@ -152,11 +155,22 @@ fn fold_divmod_general_uncached(d: &UOp) -> Option<UOp> {
             }
             if floordiv(lo, c) == floordiv(hi, c) {
                 if d.op() == Ops::MOD {
-                    let s: Vec<UOp> = rems.iter().zip(&terms).map(|(&r, v)| v.mul_rev(r)).collect();
-                    let Operand::T(sum) = py_sum(&s) else { unreachable!("terms is never empty") };
+                    let s: Vec<UOp> = rems
+                        .iter()
+                        .zip(&terms)
+                        .map(|(&r, v)| v.mul_rev(r))
+                        .collect();
+                    let Operand::T(sum) = py_sum(&s) else {
+                        unreachable!("terms is never empty")
+                    };
                     return Some(sum.add(floormod(konst, c)).sub(floordiv(lo, c) * c));
                 }
-                let s: Vec<UOp> = factors.iter().zip(&rems).zip(&terms).map(|((&f, &r), v)| v.mul_rev(floordiv(f - r, c))).collect();
+                let s: Vec<UOp> = factors
+                    .iter()
+                    .zip(&rems)
+                    .zip(&terms)
+                    .map(|((&f, &r), v)| v.mul_rev(floordiv(f - r, c)))
+                    .collect();
                 let sum = match py_sum(&s) {
                     Operand::T(t) => t,
                     Operand::C(_) => unreachable!("terms is never empty"),
@@ -169,23 +183,42 @@ fn fold_divmod_general_uncached(d: &UOp) -> Option<UOp> {
         // f is a term factor dividing c or the gcd of all factors and c
         // DIV identity holds for any sign of x; MOD reconstruction needs x.vmin>=0
         let mut all_f = factors.clone();
-        all_f.push(math_gcd(&factors.iter().copied().chain([c]).collect::<Vec<_>>()));
-        let divs: Vec<i128> = all_f.iter().filter(|&&f| 1 < f.abs() && f.abs() < c && floormod(c, f) == 0).map(|f| f.abs()).collect();
+        all_f.push(math_gcd(
+            &factors.iter().copied().chain([c]).collect::<Vec<_>>(),
+        ));
+        let divs: Vec<i128> = all_f
+            .iter()
+            .filter(|&&f| 1 < f.abs() && f.abs() < c && floormod(c, f) == 0)
+            .map(|f| f.abs())
+            .collect();
         let mut results: Vec<(usize, UOp)> = vec![];
         for div in py_int_set_order(&divs) {
-            let Some(newxs) = fold_divmod_general(&x.floordiv(div)) else { continue };
+            let Some(newxs) = fold_divmod_general(&x.floordiv(div)) else {
+                continue;
+            };
             if is_div {
                 let r = newxs.floordiv(floordiv(c, div));
                 results.push((newxs.backward_slice().len(), r));
             } else if Const::Int(0).py_le(x.vmin()) && Const::Int(0).py_le(newxs.vmin()) {
-                let mut b_parts: Vec<UOp> =
-                    factors.iter().zip(&terms).filter(|(f, _)| floormod(**f, div) != 0).map(|(&f, t)| t.mul_rev(floormod(f, div))).collect();
+                let mut b_parts: Vec<UOp> = factors
+                    .iter()
+                    .zip(&terms)
+                    .filter(|(f, _)| floormod(**f, div) != 0)
+                    .map(|(&f, t)| t.mul_rev(floormod(f, div)))
+                    .collect();
                 if floormod(konst, div) != 0 {
                     b_parts.push(x.const_like(Const::Int(floormod(konst, div))));
                 }
-                let b = if b_parts.is_empty() { x.const_like(Const::Int(0)) } else { b_parts[0].usum(&b_parts[1..]) };
+                let b = if b_parts.is_empty() {
+                    x.const_like(Const::Int(0))
+                } else {
+                    b_parts[0].usum(&b_parts[1..])
+                };
                 if Const::Int(0).py_le(b.vmin()) && b.vmax().py_lt(Const::Int(div)) {
-                    let r = newxs.mod_(x.ufix(Operand::C(Const::Int(floordiv(c, div))))).mul(div).add(&b);
+                    let r = newxs
+                        .mod_(x.ufix(Operand::C(Const::Int(floordiv(c, div)))))
+                        .mul(div)
+                        .add(&b);
                     results.push((r.backward_slice().len(), r));
                 }
             }
@@ -207,8 +240,15 @@ fn fold_divmod_general_uncached(d: &UOp) -> Option<UOp> {
     gsrc.push(y.clone());
     let gcd = UOp::gcd(&gsrc).simplify();
     if !(gcd.op() == Ops::CONST && gcd.val() == Const::Int(1)) {
-        let ret = x.divide_exact(&gcd).expect("unwrap").alu(d.op(), &[y.divide_exact(&gcd).expect("unwrap")]);
-        return Some(if d.op() == Ops::MOD { ret.mul(&gcd) } else { ret });
+        let ret = x
+            .divide_exact(&gcd)
+            .expect("unwrap")
+            .alu(d.op(), &[y.divide_exact(&gcd).expect("unwrap")]);
+        return Some(if d.op() == Ops::MOD {
+            ret.mul(&gcd)
+        } else {
+            ret
+        });
     }
 
     // factor_remainder: (d*x+y)//d -> x+y//d
@@ -226,7 +266,11 @@ fn fold_divmod_general_uncached(d: &UOp) -> Option<UOp> {
             if floormod(c, yv) != c {
                 let base = u.divides(c).expect("a term divides by its const factor");
                 rem.push(base.mul(floormod(c, yv)));
-                quo.push(if is_div { base.mul(floordiv(c, yv)) } else { u.const_like(Const::Int(0)) });
+                quo.push(if is_div {
+                    base.mul(floordiv(c, yv))
+                } else {
+                    u.const_like(Const::Int(0))
+                });
                 continue;
             }
         }
@@ -253,7 +297,10 @@ fn fold_divmod_general_uncached(d: &UOp) -> Option<UOp> {
 fn product(choices: &[Vec<i128>]) -> Vec<Vec<i128>> {
     let mut out: Vec<Vec<i128>> = vec![vec![]];
     for c in choices {
-        out = out.into_iter().flat_map(|p| c.iter().map(move |&x| [p.clone(), vec![x]].concat())).collect();
+        out = out
+            .into_iter()
+            .flat_map(|p| c.iter().map(move |&x| [p.clone(), vec![x]].concat()))
+            .collect();
     }
     out
 }
@@ -272,16 +319,24 @@ fn build_div_and_mod_symbolic() -> PatternMatcher {
         // ** 1. Fast Inline Rules **
         // (x//c+a)//d -> (x+a*c)//(c*d) for c>0, d>0
         rule(
-            UPat::var_dt("x", &[DType::WeakInt]).floordiv(UPat::cvar("c")).add(UPat::cvar("a")).floordiv(UPat::cvar("d")),
+            UPat::var_dt("x", &[DType::WeakInt])
+                .floordiv(UPat::cvar("c"))
+                .add(UPat::cvar("a"))
+                .floordiv(UPat::cvar("d")),
             |m, _| {
                 let (x, c, a, d) = (&m["x"], &m["c"], &m["a"], &m["d"]);
-                Const::Int(0).py_lt(d.vmin()).then(|| x.add(&a.mul(c)).floordiv(&c.mul(d)))
+                Const::Int(0)
+                    .py_lt(d.vmin())
+                    .then(|| x.add(a.mul(c)).floordiv(c.mul(d)))
             },
         ),
         // (x+c)//d -> (x+c%d)//d + c//d ; (x+c)%d -> (x+c%d)%d  (split the multiple of d out of the const, holds for any d!=0)
         rule(
             UPat::ops(&[Ops::DIV, Ops::MOD])
-                .src(vec![UPat::var_dt("x", &[DType::WeakInt]).add(UPat::cvar("c")), UPat::cvar("d")])
+                .src(vec![
+                    UPat::var_dt("x", &[DType::WeakInt]).add(UPat::cvar("c")),
+                    UPat::cvar("d"),
+                ])
                 .named("n"),
             |m, _| {
                 let (n, x, c, d) = (&m["n"], &m["x"], &m["c"], &m["d"]);
@@ -290,10 +345,19 @@ fn build_div_and_mod_symbolic() -> PatternMatcher {
                     return None;
                 }
                 let inner = x.add(floormod(cv, dv));
-                Some(if n.op() == Ops::DIV { inner.floordiv(d).add(floordiv(cv, dv)) } else { inner.mod_(d) })
+                Some(if n.op() == Ops::DIV {
+                    inner.floordiv(d).add(floordiv(cv, dv))
+                } else {
+                    inner.mod_(d)
+                })
             },
         ),
         // ** 2. Slow Rules **
-        rule(UPat::ops(&[Ops::DIV, Ops::MOD]).dtype(DType::WeakInt).named("d"), |m, _| fold_divmod_general(&m["d"])),
+        rule(
+            UPat::ops(&[Ops::DIV, Ops::MOD])
+                .dtype(DType::WeakInt)
+                .named("d"),
+            |m, _| fold_divmod_general(&m["d"]),
+        ),
     ])
 }

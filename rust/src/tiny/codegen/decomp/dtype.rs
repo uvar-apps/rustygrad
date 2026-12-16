@@ -17,26 +17,50 @@ pub struct DTypeDecompCtx {
 
 impl DTypeDecompCtx {
     pub fn new(renderer: Renderer) -> Self {
-        DTypeDecompCtx { renderer, dtypes: vec![] }
+        DTypeDecompCtx {
+            renderer,
+            dtypes: vec![],
+        }
     }
 }
 
 fn do_dtype_decomps(sink: &UOp, ctx: &mut DTypeDecompCtx) -> UOp {
     // EMULATED_DTYPES is empty by default; the setting itself is not ported
     let supported = ctx.renderer.supported_dtypes();
-    let mut emulate: Vec<DType> = ctx.dtypes.iter().copied().filter(|dt| !supported.contains(dt)).collect();
+    let mut emulate: Vec<DType> = ctx
+        .dtypes
+        .iter()
+        .copied()
+        .filter(|dt| !supported.contains(dt))
+        .collect();
     emulate.sort();
     if let Some(fr) = emulate.first() {
-        let to = if *fr == DType::I64 { DType::I32 } else { DType::F32 };
-        let which = if dtypes::FLOATS.contains(fr) { "pm_float_decomp" } else { "pm_long_decomp" };
+        let to = if *fr == DType::I64 {
+            DType::I32
+        } else {
+            DType::F32
+        };
+        let which = if dtypes::FLOATS.contains(fr) {
+            "pm_float_decomp"
+        } else {
+            "pm_long_decomp"
+        };
         panic!("not ported yet: {which}, emulating {fr} as {to}");
     }
     ctx.dtypes.clear();
     sink.clone()
 }
 
-const DECOMP_DTYPES: [DType; 8] =
-    [DType::Fp8E4M3, DType::Fp8E5M2, DType::Fp8E4M3Fnuz, DType::Fp8E5M2Fnuz, DType::BF16, DType::F16, DType::I64, DType::U64];
+const DECOMP_DTYPES: [DType; 8] = [
+    DType::Fp8E4M3,
+    DType::Fp8E5M2,
+    DType::Fp8E4M3Fnuz,
+    DType::Fp8E5M2Fnuz,
+    DType::BF16,
+    DType::F16,
+    DType::I64,
+    DType::U64,
+];
 
 thread_local! {
     static PM_DTYPE_DECOMPS: PatternMatcher = PatternMatcher::new(vec![

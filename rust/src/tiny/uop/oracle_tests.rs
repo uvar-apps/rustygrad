@@ -11,23 +11,36 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use serde_json::Value;
 
 use super::super::dtype::{AddrSpace, Const, DType, dtypes};
-use super::Ops;
-use super::super::mixin::elementwise::ElementwiseMixin;
 use super::super::helpers::Target;
-use super::ops::{Arg, AxisType, CallInfo, Device, KernelInfo, NativeInfo, ParamArg, ProgramInfo, Sint, UOp};
+use super::super::mixin::elementwise::ElementwiseMixin;
+use super::Ops;
+use super::ops::{
+    Arg, AxisType, CallInfo, Device, KernelInfo, NativeInfo, ParamArg, ProgramInfo, Sint, UOp,
+};
 use std::rc::Rc;
 
 fn dtype_named(n: &str) -> DType {
-    dtypes::EVERY.iter().copied().find(|d| d.name() == n).unwrap_or_else(|| panic!("no dtype {n}"))
+    dtypes::EVERY
+        .iter()
+        .copied()
+        .find(|d| d.name() == n)
+        .unwrap_or_else(|| panic!("no dtype {n}"))
 }
 
 fn op_named(n: &str) -> Ops {
-    Ops::ALL.iter().copied().find(|o| o.name() == n).unwrap_or_else(|| panic!("no op {n}"))
+    Ops::ALL
+        .iter()
+        .copied()
+        .find(|o| o.name() == n)
+        .unwrap_or_else(|| panic!("no op {n}"))
 }
 
 fn axis_named(n: &str) -> AxisType {
     use AxisType::*;
-    [DEVICE, GLOBAL, LOCAL, WARP, WEAK, LOOP, UPCAST, PLACEHOLDER].into_iter().find(|a| format!("{a:?}") == n).unwrap()
+    [DEVICE, GLOBAL, LOCAL, WARP, WEAK, LOOP, UPCAST, PLACEHOLDER]
+        .into_iter()
+        .find(|a| format!("{a:?}") == n)
+        .unwrap()
 }
 
 fn addrspace_named(n: &str) -> AddrSpace {
@@ -46,7 +59,11 @@ fn konst(v: &Value) -> Const {
         // past i128 (weakint's +-2**799 bounds): the saturated stand-ins the port uses
         "int" => {
             let t = v["v"].as_str().unwrap();
-            Const::Int(t.parse().unwrap_or(if t.starts_with('-') { i128::MIN } else { i128::MAX }))
+            Const::Int(t.parse().unwrap_or(if t.starts_with('-') {
+                i128::MIN
+            } else {
+                i128::MAX
+            }))
         }
         "float" => Const::Float(f64::from_bits(v["bits"].as_str().unwrap().parse().unwrap())),
         "invalid" => Const::Invalid,
@@ -81,7 +98,10 @@ fn arg(v: &Value) -> Arg {
         "str" => Arg::str(v["v"].as_str().unwrap()),
         "tuple" => Arg::tuple(v["v"].as_array().unwrap().iter().map(arg)),
         "param" => {
-            let mut p = ParamArg::new(v["slot"].as_str().unwrap().parse().unwrap(), dtype_named(v["dtype"].as_str().unwrap()));
+            let mut p = ParamArg::new(
+                v["slot"].as_str().unwrap().parse().unwrap(),
+                dtype_named(v["dtype"].as_str().unwrap()),
+            );
             if let Some(mm) = v["vmin_vmax"].as_array() {
                 p.vmin_vmax = Some((konst(&mm[0]), konst(&mm[1])));
             }
@@ -90,13 +110,24 @@ fn arg(v: &Value) -> Arg {
             p.device = match &v["device"] {
                 Value::Null => None,
                 Value::String(d) => Some(Device::One(d.as_str().into())),
-                Value::Array(ds) => Some(Device::Multi(ds.iter().map(|d| Rc::from(d.as_str().unwrap())).collect())),
+                Value::Array(ds) => Some(Device::Multi(
+                    ds.iter().map(|d| Rc::from(d.as_str().unwrap())).collect(),
+                )),
                 d => panic!("not a device: {d}"),
             };
             p.volatile = v["volatile"].as_bool().unwrap();
-            p.image = v["image"].as_array().map(|i| (i[0].as_str().unwrap().parse().unwrap(), i[1].as_str().unwrap().parse().unwrap()));
+            p.image = v["image"].as_array().map(|i| {
+                (
+                    i[0].as_str().unwrap().parse().unwrap(),
+                    i[1].as_str().unwrap().parse().unwrap(),
+                )
+            });
             p.bind_on_realize = v["bind_on_realize"].as_bool().unwrap();
-            p.val = if v["val"]["t"] == "none" { None } else { Some(konst(&v["val"])) };
+            p.val = if v["val"]["t"] == "none" {
+                None
+            } else {
+                Some(konst(&v["val"]))
+            };
             Arg::from(p)
         }
         "kernel" => Arg::from(KernelInfo {
@@ -104,13 +135,23 @@ fn arg(v: &Value) -> Arg {
             beam: v["beam"].as_i64().unwrap(),
             optimized: v["optimized"].as_bool().unwrap(),
             kernel: v["kernel"].as_bool().unwrap(),
-            opts_to_apply: v.get("opts_to_apply").and_then(|o| o.as_array()).map(|o| o.iter().map(arg).collect()),
-            applied_opts: v.get("applied_opts").and_then(|o| o.as_array()).map(|o| o.iter().map(arg).collect()).unwrap_or_else(|| Rc::from(vec![])),
+            opts_to_apply: v
+                .get("opts_to_apply")
+                .and_then(|o| o.as_array())
+                .map(|o| o.iter().map(arg).collect()),
+            applied_opts: v
+                .get("applied_opts")
+                .and_then(|o| o.as_array())
+                .map(|o| o.iter().map(arg).collect())
+                .unwrap_or_else(|| Rc::from(vec![])),
             estimates: v.get("estimates").filter(|e| !e.is_null()).map(|e| {
                 let f = |k: &str| sint(&e[k]);
-                Arg::Obj(Rc::new(crate::tiny::renderer::Estimates { ops: f("ops"), lds: f("lds"), mem: f("mem") }))
+                Arg::Obj(Rc::new(crate::tiny::renderer::Estimates {
+                    ops: f("ops"),
+                    lds: f("lds"),
+                    mem: f("mem"),
+                }))
             }),
-            ..KernelInfo::default()
         }),
         "call" => Arg::Call(Rc::new(CallInfo {
             grad_fxn: None,
@@ -126,28 +167,56 @@ fn arg(v: &Value) -> Arg {
             arg: arg(&v["arg"]),
         })),
         "program" => {
-            let ints = |k: &str| v[k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().parse().unwrap()).collect();
+            let ints = |k: &str| {
+                v[k].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_str().unwrap().parse().unwrap())
+                    .collect()
+            };
             let sints = |k: &str| v[k].as_array().unwrap().iter().map(sint).collect();
             let t = &v["target"];
             let field = |k: &str| t[k].as_str().unwrap().to_string();
             Arg::Obj(Rc::new(ProgramInfo {
                 global_size: sints("global_size"),
                 local_size: sints("local_size"),
-                params: v["params"].as_array().unwrap().iter().map(|p| LOADED.with(|l| l.borrow()[&p["id"].as_u64().unwrap()].clone())).collect(),
+                params: v["params"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| LOADED.with(|l| l.borrow()[&p["id"].as_u64().unwrap()].clone()))
+                    .collect(),
                 globals: ints("globals"),
                 outs: ints("outs"),
                 ins: ints("ins"),
-                target: Target { device: field("device"), renderer: field("renderer"), arch: field("arch"), interface: field("interface"), indices: field("indices") },
+                target: Target {
+                    device: field("device"),
+                    renderer: field("renderer"),
+                    arch: field("arch"),
+                    interface: field("interface"),
+                    indices: field("indices"),
+                },
             }))
         }
-        "native" => Arg::Native(Rc::new(NativeInfo { code: arg(&v["code"]), fmt: v["fmt"].as_bool().unwrap() })),
+        "native" => Arg::Native(Rc::new(NativeInfo {
+            code: arg(&v["code"]),
+            fmt: v["fmt"].as_bool().unwrap(),
+        })),
         "bytes" => {
             let h = v["hex"].as_str().unwrap();
-            Arg::Bytes((0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect())
+            Arg::Bytes(
+                (0..h.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                    .collect(),
+            )
         }
         "other" => {
             let r = v["repr"].as_str().unwrap();
-            match r.strip_prefix("BufferizeOpts(device=").and_then(|x| x.strip_suffix(')')) {
+            match r
+                .strip_prefix("BufferizeOpts(device=")
+                .and_then(|x| x.strip_suffix(')'))
+            {
                 Some(fields) => bufferize_opts(fields),
                 // an arg the dump cannot rebuild yet: its node loads with a stand-in and fails the key check
                 None => Arg::Obj(Rc::new(Unloaded(r.to_string()))),
@@ -160,18 +229,33 @@ fn arg(v: &Value) -> Arg {
 /// `BufferizeOpts` from its repr's fields: `None|'DEV', addrspace=AddrSpace.X, removable=True|False`
 fn bufferize_opts(fields: &str) -> Arg {
     let parts: Vec<&str> = fields.split(", ").collect();
-    let [dev, sp, rm] = parts[..] else { panic!("a BufferizeOpts repr with a tuple device: {fields}") };
+    let [dev, sp, rm] = parts[..] else {
+        panic!("a BufferizeOpts repr with a tuple device: {fields}")
+    };
     let device = match dev {
         "None" => None,
-        d => Some(Device::One(d.strip_prefix('\'').and_then(|d| d.strip_suffix('\'')).expect("a quoted device").into())),
+        d => Some(Device::One(
+            d.strip_prefix('\'')
+                .and_then(|d| d.strip_suffix('\''))
+                .expect("a quoted device")
+                .into(),
+        )),
     };
-    let addrspace = addrspace_named(sp.strip_prefix("addrspace=AddrSpace.").expect("an addrspace"));
+    let addrspace = addrspace_named(
+        sp.strip_prefix("addrspace=AddrSpace.")
+            .expect("an addrspace"),
+    );
     let removable = match rm {
         "removable=True" => true,
         "removable=False" => false,
         r => panic!("no removable {r}"),
     };
-    crate::tiny::codegen::indexing::BufferizeOpts { device, addrspace, removable }.arg()
+    crate::tiny::codegen::indexing::BufferizeOpts {
+        device,
+        addrspace,
+        removable,
+    }
+    .arg()
 }
 
 /// The stand-in for an arg the dump does not rebuild.
@@ -183,7 +267,9 @@ impl super::ops::ArgObj for Unloaded {
         self.0.clone()
     }
     fn eq_obj(&self, o: &dyn super::ops::ArgObj) -> bool {
-        o.as_any().downcast_ref::<Unloaded>().is_some_and(|o| o.0 == self.0)
+        o.as_any()
+            .downcast_ref::<Unloaded>()
+            .is_some_and(|o| o.0 == self.0)
     }
     fn hash_obj(&self, h: &mut dyn std::hash::Hasher) {
         h.write(self.0.as_bytes());
@@ -213,7 +299,10 @@ pub(crate) fn try_msg<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let r = catch_unwind(AssertUnwindSafe(f)).map_err(|e| {
-        e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
     });
     std::panic::set_hook(prev);
     r
@@ -237,7 +326,12 @@ pub(crate) fn load(path: &str) -> (HashMap<u64, UOp>, HashMap<String, UOp>, Vec<
         let id = v["id"].as_u64().unwrap();
         let case = v["case"].as_str().unwrap();
         let op = op_named(v["op"].as_str().unwrap());
-        let src: Vec<UOp> = v["src"].as_array().unwrap().iter().map(|s| nodes[&s.as_u64().unwrap()].clone()).collect();
+        let src: Vec<UOp> = v["src"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| nodes[&s.as_u64().unwrap()].clone())
+            .collect();
         let a = arg(&v["arg"]);
         let u = UOp::new(op, src, a);
         let what = format!("[{case}] #{id} {op}");
@@ -247,11 +341,21 @@ pub(crate) fn load(path: &str) -> (HashMap<u64, UOp>, HashMap<String, UOp>, Vec<
             }
         };
         let dt = u.dtype();
-        check("dtype", dt.name() == v["dtype"].as_str().unwrap(), dt.name().into(), v["dtype"].to_string());
+        check(
+            "dtype",
+            dt.name() == v["dtype"].as_str().unwrap(),
+            dt.name().into(),
+            v["dtype"].to_string(),
+        );
         // arg repr, except KernelInfo whose dumped fields are partial
         if v["arg"]["t"] != "kernel" && v["arg"]["t"] != "other" {
             let r = u.arg().repr();
-            check("arg repr", r == v["repr_arg"].as_str().unwrap(), r.clone(), v["repr_arg"].to_string());
+            check(
+                "arg repr",
+                r == v["repr_arg"].as_str().unwrap(),
+                r.clone(),
+                v["repr_arg"].to_string(),
+            );
         }
         let shape = try_get(|| u.shape_opt());
         let want_shape = &v["shape"];
@@ -274,12 +378,22 @@ pub(crate) fn load(path: &str) -> (HashMap<u64, UOp>, HashMap<String, UOp>, Vec<
             (Err(()), w) if w.get("error").is_some() => {}
             (Ok((lo, hi)), w) if w.is_array() => {
                 let (wl, wh) = (konst(&w[0]), konst(&w[1]));
-                check("min_max", lo.strict_eq(wl) && hi.strict_eq(wh), format!("({lo:?}, {hi:?})"), format!("({wl:?}, {wh:?})"));
+                check(
+                    "min_max",
+                    lo.strict_eq(wl) && hi.strict_eq(wh),
+                    format!("({lo:?}, {hi:?})"),
+                    format!("({wl:?}, {wh:?})"),
+                );
             }
             _ => check("min_max", false, format!("{mm:?}"), v["minmax"].to_string()),
         }
         let k = hex(u.key());
-        check("key", k == v["key"].as_str().unwrap(), k.clone(), v["key"].to_string());
+        check(
+            "key",
+            k == v["key"].as_str().unwrap(),
+            k.clone(),
+            v["key"].to_string(),
+        );
         LOADED.with(|l| l.borrow_mut().insert(id, u.clone()));
         nodes.insert(id, u);
     }
@@ -289,25 +403,45 @@ pub(crate) fn load(path: &str) -> (HashMap<u64, UOp>, HashMap<String, UOp>, Vec<
 #[test]
 #[ignore = "needs UOP_ORACLE, a dump from the pinned tinygrad"]
 fn nodes_match_tinygrad() {
-    let path = std::env::var("UOP_ORACLE").expect("set UOP_ORACLE");
+    let Some(path) = crate::tiny::oracle_env("UOP_ORACLE") else {
+        return;
+    };
     let (nodes, _, bad) = load(&path);
     for b in bad.iter().take(60) {
         eprintln!("{b}");
     }
-    assert!(bad.is_empty(), "{} mismatches over {} nodes", bad.len(), nodes.len());
+    assert!(
+        bad.is_empty(),
+        "{} mismatches over {} nodes",
+        bad.len(),
+        nodes.len()
+    );
 }
 
 #[test]
 #[ignore = "needs UOP_ORACLE, a dump from the pinned tinygrad"]
 fn builders_match_tinygrad() {
-    let path = std::env::var("UOP_ORACLE").expect("set UOP_ORACLE");
+    let Some(path) = crate::tiny::oracle_env("UOP_ORACLE") else {
+        return;
+    };
     let (_, roots, _) = load(&path);
     let a = UOp::variable("a", Const::Int(0), Const::Int(10), DType::WeakInt);
     let b = UOp::variable("b", Const::Int(-5), Const::Int(5), DType::WeakInt);
     let c = UOp::variable("c", Const::Int(1), Const::Int(8), DType::I32);
     let u = UOp::variable("u", Const::Int(0), Const::Int((1 << 32) - 1), DType::U32);
     let f = UOp::variable("f", Const::Float(-1.5), Const::Float(2.5), DType::F32);
-    let vars = UOp::sink(vec![a.clone(), b, c.clone(), u, f, a.bind(Const::Int(3)), c.bind(Const::Int(2))], Arg::None);
+    let vars = UOp::sink(
+        vec![
+            a.clone(),
+            b,
+            c.clone(),
+            u,
+            f,
+            a.bind(Const::Int(3)),
+            c.bind(Const::Int(2)),
+        ],
+        Arg::None,
+    );
     assert_eq!(hex(vars.key()), hex(roots["vars"].key()), "vars");
     let consts = UOp::sink(
         vec![
@@ -342,7 +476,12 @@ fn builders_match_tinygrad() {
             r0.add(&r1),
             r0.mul(4).add(&gid),
             UOp::range(Sint::Int(8), 2, AxisType::UPCAST, DType::WeakInt),
-            UOp::range(Sint::Int(4), Arg::tuple([Arg::int(3), Arg::int(1)]), AxisType::LOCAL, DType::WeakInt),
+            UOp::range(
+                Sint::Int(4),
+                Arg::tuple([Arg::int(3), Arg::int(1)]),
+                AxisType::LOCAL,
+                DType::WeakInt,
+            ),
         ],
         Arg::None,
     );
@@ -370,7 +509,9 @@ fn matcher_named(n: &str) -> super::pattern::PatternMatcher {
         "pm_uncast_const" => w::pm_uncast_const(),
         "pm_cast_const" => w::pm_cast_const(),
         // every decomposition, as for a renderer with none of EXP2, LOG2, SIN or SQRT
-        "transcendental" => crate::tiny::codegen::decomp::transcendental::get_transcendental_patterns(&[], false),
+        "transcendental" => {
+            crate::tiny::codegen::decomp::transcendental::get_transcendental_patterns(&[], false)
+        }
         _ => panic!("no matcher {n}"),
     }
 }
@@ -379,7 +520,9 @@ fn matcher_named(n: &str) -> super::pattern::PatternMatcher {
 #[test]
 #[ignore = "needs UPAT_ORACLE, a dump from the pinned tinygrad"]
 fn patterns_match_tinygrad() {
-    let path = std::env::var("UPAT_ORACLE").expect("set UPAT_ORACLE");
+    let Some(path) = crate::tiny::oracle_env("UPAT_ORACLE") else {
+        return;
+    };
     let text = std::fs::read_to_string(path).unwrap();
     let mut bad = vec![];
     let mut counts: Vec<(String, usize)> = vec![];
@@ -401,12 +544,19 @@ fn patterns_match_tinygrad() {
         // whichever was made first is returned for both. They match the same UOps.
         let norm = |d: &str| d.replace("arg=False", "arg=0").replace("arg=True", "arg=1");
         if desc != v["desc"].as_str().unwrap() && norm(&desc) != norm(v["desc"].as_str().unwrap()) {
-            bad.push(format!("{name}[{i}]\n  rust     {desc}\n  tinygrad {}", v["desc"].as_str().unwrap()));
+            bad.push(format!(
+                "{name}[{i}]\n  rust     {desc}\n  tinygrad {}",
+                v["desc"].as_str().unwrap()
+            ));
         }
         let mut er: Vec<String> = p.node().early_reject.iter().map(|o| o.name()).collect();
         er.sort();
         if er.join("|") != v["er"].as_str().unwrap() {
-            bad.push(format!("{name}[{i}] early reject: rust {} != tinygrad {}", er.join("|"), v["er"]));
+            bad.push(format!(
+                "{name}[{i}] early reject: rust {} != tinygrad {}",
+                er.join("|"),
+                v["er"]
+            ));
         }
     }
     for (name, n) in &counts {
@@ -425,12 +575,18 @@ fn patterns_match_tinygrad() {
 pub(crate) fn short(u: &UOp) -> String {
     match u.op() {
         Ops::CONST => format!("{}:{}", u.argstr(), u.dtype().name()),
-        Ops::PARAM if u.arg().as_param().name.is_some() => u.arg().as_param().name.as_ref().unwrap().to_string(),
+        Ops::PARAM if u.arg().as_param().name.is_some() => {
+            u.arg().as_param().name.as_ref().unwrap().to_string()
+        }
         Ops::RANGE => format!("r{:?}", u.axis_id()),
-        Ops::SPECIAL => format!("{}", u.argstr()),
+        Ops::SPECIAL => u.argstr().to_string(),
         op => {
             let src: Vec<String> = u.src().iter().map(short).collect();
-            let a = if u.arg().is_none() { String::new() } else { format!("[{}]", u.argstr()) };
+            let a = if u.arg().is_none() {
+                String::new()
+            } else {
+                format!("[{}]", u.argstr())
+            };
             format!("{}{a}:{}({})", op.name(), u.dtype().name(), src.join(", "))
         }
     }
@@ -440,13 +596,23 @@ pub(crate) fn short(u: &UOp) -> String {
 #[test]
 #[ignore = "needs SYM_ORACLE, a dump from the pinned tinygrad"]
 fn simplify_matches_tinygrad() {
-    let path = std::env::var("SYM_ORACLE").expect("set SYM_ORACLE");
+    let Some(path) = crate::tiny::oracle_env("SYM_ORACLE") else {
+        return;
+    };
     let (nodes, roots, node_bad) = load(&path);
     for b in node_bad.iter().take(20) {
         eprintln!("node: {b}");
     }
-    let mut cases: Vec<(&String, &UOp)> = roots.iter().filter(|(n, _)| n.ends_with("#in")).collect();
-    cases.sort_by_key(|(n, _)| n.split('/').nth(1).unwrap().trim_end_matches("#in").parse::<u64>().unwrap());
+    let mut cases: Vec<(&String, &UOp)> =
+        roots.iter().filter(|(n, _)| n.ends_with("#in")).collect();
+    cases.sort_by_key(|(n, _)| {
+        n.split('/')
+            .nth(1)
+            .unwrap()
+            .trim_end_matches("#in")
+            .parse::<u64>()
+            .unwrap()
+    });
     let mut bad = vec![];
     super::pattern::reset_hits();
     for (name, x) in &cases {
@@ -462,23 +628,36 @@ fn simplify_matches_tinygrad() {
                 "asin" => return x.asin(),
                 "polyN2" => return poly(&[0.5, -2.0]),
                 "polyN3" => return poly(&[0.5, -2.0, 3.25]),
-                "polyN7" => return poly(&[0.1535920892e-3, 0.1339262701e-2, 0.9618384764e-2, 0.5550347269e-1, 0.2402264476e+0, 0.6931471825e+0, 1.0]),
+                "polyN7" => {
+                    return poly(&[
+                        0.1535920892e-3,
+                        0.1339262701e-2,
+                        0.9618384764e-2,
+                        0.5550347269e-1,
+                        0.2402264476e+0,
+                        0.6931471825e+0,
+                        1.0,
+                    ]);
+                }
                 _ => {}
             }
             super::pattern::graph_rewrite(x, &matcher_named(h), None, false, Some(h))
         });
         if how.ends_with("-err") {
-            if got.is_ok() {
-                bad.push(format!("{base}: tinygrad raised, rust gave {}", short(&got.unwrap())));
+            if let Ok(g) = &got {
+                bad.push(format!("{base}: tinygrad raised, rust gave {}", short(g)));
             }
             continue;
         }
         let want = &roots[&format!("{base}#out")];
         match got {
             Err(()) => bad.push(format!("{base}: rust panicked on {}", short(x))),
-            Ok(g) if g != *want => {
-                bad.push(format!("{base}: {}\n  rust     {}\n  tinygrad {}", short(x), short(&g), short(want)))
-            }
+            Ok(g) if g != *want => bad.push(format!(
+                "{base}: {}\n  rust     {}\n  tinygrad {}",
+                short(x),
+                short(&g),
+                short(want)
+            )),
             Ok(_) => {}
         }
     }
@@ -486,14 +665,40 @@ fn simplify_matches_tinygrad() {
         eprintln!("{b}");
     }
     // the rules this corpus never fired, by matcher
-    for name in ["sym", "pm_remove_invalid", "pm_drop_and_clauses", "pm_move_where_on_load", "pm_commit_weak", "pm_lower_weak", "pm_cast_const"] {
+    for name in [
+        "sym",
+        "pm_remove_invalid",
+        "pm_drop_and_clauses",
+        "pm_move_where_on_load",
+        "pm_commit_weak",
+        "pm_lower_weak",
+        "pm_cast_const",
+    ] {
         let pm = matcher_named(name);
-        let cold: Vec<String> =
-            pm.patterns().iter().enumerate().filter(|(_, (p, _))| super::pattern::hits(p) == 0).map(|(i, _)| i.to_string()).collect();
-        eprintln!("{name}: {} of {} rules never fired: {}", cold.len(), pm.patterns().len(), cold.join(" "));
+        let cold: Vec<String> = pm
+            .patterns()
+            .iter()
+            .enumerate()
+            .filter(|(_, (p, _))| super::pattern::hits(p) == 0)
+            .map(|(i, _)| i.to_string())
+            .collect();
+        eprintln!(
+            "{name}: {} of {} rules never fired: {}",
+            cold.len(),
+            pm.patterns().len(),
+            cold.join(" ")
+        );
     }
-    eprintln!("{} of {} cases differ, {} node mismatches over {} nodes", bad.len(), cases.len(), node_bad.len(), nodes.len());
-    crate::tiny::codegen::oracle_tests::report_coverage(&std::path::Path::new(&path).with_extension("coverage.tsv"));
+    eprintln!(
+        "{} of {} cases differ, {} node mismatches over {} nodes",
+        bad.len(),
+        cases.len(),
+        node_bad.len(),
+        nodes.len()
+    );
+    crate::tiny::codegen::oracle_tests::report_coverage(
+        &std::path::Path::new(&path).with_extension("coverage.tsv"),
+    );
     assert!(bad.is_empty() && node_bad.is_empty());
 }
 
@@ -509,7 +714,9 @@ fn const_like(v: &Value) -> super::ops::ConstLike {
 fn same_const(a: &super::ops::ConstLike, b: &super::ops::ConstLike) -> bool {
     use super::ops::ConstLike::*;
     match (a, b) {
-        (C(Const::Float(x)), C(Const::Float(y))) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
+        (C(Const::Float(x)), C(Const::Float(y))) => {
+            x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
+        }
         (C(x), C(y)) => std::mem::discriminant(x) == std::mem::discriminant(y) && x == y,
         (T(x), T(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same_const(p, q)),
         _ => false,
@@ -526,18 +733,29 @@ fn same_const(a: &super::ops::ConstLike, b: &super::ops::ConstLike) -> bool {
 fn alu_matches_tinygrad() {
     use super::super::dtype::{bitcast, truncate};
     use super::ops::{ConstLike, exec_alu_v};
-    let path = std::env::var("ALU_ORACLE").expect("set ALU_ORACLE");
+    let Some(path) = crate::tiny::oracle_env("ALU_ORACLE") else {
+        return;
+    };
     let text = std::fs::read_to_string(path).unwrap();
     let (mut bad, mut n, mut raised, mut raised_ok) = (vec![], 0, 0, 0);
     for line in text.lines() {
         let v: Value = serde_json::from_str(line).unwrap();
         let kind = v["kind"].as_str().unwrap();
         let dt = dtype_named(v["dt"].as_str().unwrap());
-        let args: Vec<ConstLike> = v["args"].as_array().unwrap().iter().map(const_like).collect();
+        let args: Vec<ConstLike> = v["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(const_like)
+            .collect();
         let got = try_get(|| match kind {
             "alu" => exec_alu_v(op_named(v["op"].as_str().unwrap()), dt, &args),
             "truncate" => ConstLike::C(truncate(dt, args[0].scalar())),
-            "bitcast" => ConstLike::C(bitcast(truncate(dt, args[0].scalar()), dt, dtype_named(v["dt2"].as_str().unwrap()))),
+            "bitcast" => ConstLike::C(bitcast(
+                truncate(dt, args[0].scalar()),
+                dt,
+                dtype_named(v["dt2"].as_str().unwrap()),
+            )),
             "const" => ConstLike::C(dt.konst(args[0].scalar())),
             k => panic!("no kind {k}"),
         });
@@ -559,6 +777,9 @@ fn alu_matches_tinygrad() {
     for b in bad.iter().take(40) {
         eprintln!("{b}");
     }
-    eprintln!("{} of {n} cases differ; tinygrad raised on {raised}, rust panicked on {raised_ok} of those", bad.len());
+    eprintln!(
+        "{} of {n} cases differ; tinygrad raised on {raised}, rust panicked on {raised_ok} of those",
+        bad.len()
+    );
     assert!(bad.is_empty());
 }

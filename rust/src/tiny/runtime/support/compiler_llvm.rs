@@ -79,7 +79,9 @@ llvm_api! {
 /// `llvm.dll`, loaded once.
 pub(crate) fn llvm() -> &'static Llvm {
     static LLVM: OnceLock<Result<Llvm, String>> = OnceLock::new();
-    LLVM.get_or_init(load).as_ref().unwrap_or_else(|e| panic!("llvm not available: {e}"))
+    LLVM.get_or_init(load)
+        .as_ref()
+        .unwrap_or_else(|e| panic!("llvm not available: {e}"))
 }
 
 impl Llvm {
@@ -98,7 +100,11 @@ impl Llvm {
 
     /// `expect(x, err)` with an out-parameter error message
     fn expect(&self, failed: LLVMBool, err: *mut c_char) -> Result<(), String> {
-        if failed != 0 { Err(self.take_message(err)) } else { Ok(()) }
+        if failed != 0 {
+            Err(self.take_message(err))
+        } else {
+            Ok(())
+        }
     }
 
     /// `LLVMInitialize<target><component>()`, looked up by name as tinygrad's `getattr` does
@@ -106,8 +112,10 @@ impl Llvm {
         let name = format!("LLVMInitialize{target}{component}");
         // SAFETY: the target initializers take and return nothing
         unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn()> =
-                self.lib.get(name.as_bytes()).unwrap_or_else(|e| panic!("AttributeError: {name}: {e}"));
+            let f: libloading::Symbol<unsafe extern "C" fn()> = self
+                .lib
+                .get(name.as_bytes())
+                .unwrap_or_else(|e| panic!("AttributeError: {name}: {e}"));
             f();
         }
     }
@@ -120,7 +128,9 @@ unsafe extern "C" fn handle_diag(diag: Ref, arg: *mut c_void) {
     unsafe {
         if (l.LLVMGetDiagInfoSeverity)(diag) == DS_ERROR {
             let msg = l.take_message((l.LLVMGetDiagInfoDescription)(diag));
-            (*(arg as *const RefCell<Vec<String>>)).borrow_mut().push(msg);
+            (*(arg as *const RefCell<Vec<String>>))
+                .borrow_mut()
+                .push(msg);
         }
     }
 }
@@ -136,7 +146,12 @@ pub struct LLVMCompiler {
 }
 
 impl LLVMCompiler {
-    pub fn new(arch: &str, processor: &str, feats: &str, cache_key: Option<String>) -> LLVMCompiler {
+    pub fn new(
+        arch: &str,
+        processor: &str,
+        feats: &str,
+        cache_key: Option<String>,
+    ) -> LLVMCompiler {
         let l = llvm();
         let target_name = match arch {
             "arm64" => "AArch64",
@@ -144,7 +159,13 @@ impl LLVMCompiler {
             "riscv64" => "riscv64",
             _ => "AMDGPU",
         };
-        for component in ["Target", "TargetInfo", "TargetMC", "AsmParser", "AsmPrinter"] {
+        for component in [
+            "Target",
+            "TargetInfo",
+            "TargetMC",
+            "AsmParser",
+            "AsmPrinter",
+        ] {
             l.initialize(target_name, component);
         }
         let triple: &CStr = match arch {
@@ -153,13 +174,20 @@ impl LLVMCompiler {
             "AMDGPU" => c"amdgcn-amd-amdhsa",
             _ => panic!("KeyError: {arch:?}"),
         };
-        let (processor_c, feats_c) = (CString::new(processor).unwrap(), CString::new(feats).unwrap());
+        let (processor_c, feats_c) = (
+            CString::new(processor).unwrap(),
+            CString::new(feats).unwrap(),
+        );
         let opt = super::super::super::helpers::getenv_int("LLVMOPT", 1);
         // SAFETY: LLVM C API calls on objects this compiler owns
         unsafe {
             let mut target: Ref = std::ptr::null_mut();
             let mut err: *mut c_char = std::ptr::null_mut();
-            l.expect((l.LLVMGetTargetFromTriple)(triple.as_ptr(), &mut target, &mut err), err).unwrap_or_else(|e| panic!("RuntimeError: {e}"));
+            l.expect(
+                (l.LLVMGetTargetFromTriple)(triple.as_ptr(), &mut target, &mut err),
+                err,
+            )
+            .unwrap_or_else(|e| panic!("RuntimeError: {e}"));
             let target_machine = (l.LLVMCreateTargetMachine)(
                 target,
                 triple.as_ptr(),
@@ -182,9 +210,25 @@ impl LLVMCompiler {
             // a per-instance context instead of the global one, so parallel compilers share no state
             let context = (l.LLVMContextCreate)();
             let diag_msgs: Box<RefCell<Vec<String>>> = Box::default();
-            (l.LLVMContextSetDiagnosticHandler)(context, handle_diag, &*diag_msgs as *const RefCell<Vec<String>> as *mut c_void);
-            let cachekey = cache_key.unwrap_or_else(|| format!("compile_llvm_{processor}_{feats}{}", if opt != 0 { "_opt" } else { "" }));
-            LLVMCompiler { target_machine, pbo, passes, context, diag_msgs, cachekey }
+            (l.LLVMContextSetDiagnosticHandler)(
+                context,
+                handle_diag,
+                &*diag_msgs as *const RefCell<Vec<String>> as *mut c_void,
+            );
+            let cachekey = cache_key.unwrap_or_else(|| {
+                format!(
+                    "compile_llvm_{processor}_{feats}{}",
+                    if opt != 0 { "_opt" } else { "" }
+                )
+            });
+            LLVMCompiler {
+                target_machine,
+                pbo,
+                passes,
+                context,
+                diag_msgs,
+                cachekey,
+            }
         }
     }
 
@@ -193,10 +237,17 @@ impl LLVMCompiler {
         self.diag_msgs.borrow_mut().clear();
         // SAFETY: LLVM C API calls; the module and buffers are disposed after use
         unsafe {
-            let src_buf = (l.LLVMCreateMemoryBufferWithMemoryRangeCopy)(src.as_ptr().cast(), src.len(), c"src".as_ptr());
+            let src_buf = (l.LLVMCreateMemoryBufferWithMemoryRangeCopy)(
+                src.as_ptr().cast(),
+                src.len(),
+                c"src".as_ptr(),
+            );
             let mut module: Ref = std::ptr::null_mut();
             let mut err: *mut c_char = std::ptr::null_mut();
-            l.expect((l.LLVMParseIRInContext)(self.context, src_buf, &mut module, &mut err), err)?;
+            l.expect(
+                (l.LLVMParseIRInContext)(self.context, src_buf, &mut module, &mut err),
+                err,
+            )?;
             let layout = (l.LLVMCreateTargetDataLayout)(self.target_machine);
             (l.LLVMSetModuleDataLayout)(module, layout);
             (l.LLVMDisposeTargetData)(layout);
@@ -206,14 +257,29 @@ impl LLVMCompiler {
                 return Err(l.take_message(err));
             }
             l.take_message(err);
-            if !(l.LLVMRunPasses)(module, self.passes.as_ptr(), self.target_machine, self.pbo).is_null() {
+            if !(l.LLVMRunPasses)(module, self.passes.as_ptr(), self.target_machine, self.pbo)
+                .is_null()
+            {
                 return Err("failed to run passes".into());
             }
             let mut obj_buf: Ref = std::ptr::null_mut();
             let mut err: *mut c_char = std::ptr::null_mut();
-            l.expect((l.LLVMTargetMachineEmitToMemoryBuffer)(self.target_machine, module, OBJECT_FILE, &mut err, &mut obj_buf), err)?;
+            l.expect(
+                (l.LLVMTargetMachineEmitToMemoryBuffer)(
+                    self.target_machine,
+                    module,
+                    OBJECT_FILE,
+                    &mut err,
+                    &mut obj_buf,
+                ),
+                err,
+            )?;
             (l.LLVMDisposeModule)(module);
-            let obj = std::slice::from_raw_parts((l.LLVMGetBufferStart)(obj_buf).cast::<u8>(), (l.LLVMGetBufferSize)(obj_buf)).to_vec();
+            let obj = std::slice::from_raw_parts(
+                (l.LLVMGetBufferStart)(obj_buf).cast::<u8>(),
+                (l.LLVMGetBufferSize)(obj_buf),
+            )
+            .to_vec();
             (l.LLVMDisposeMemoryBuffer)(obj_buf);
             let diags = self.diag_msgs.borrow();
             if !diags.is_empty() {
@@ -242,26 +308,49 @@ impl Compiler for LLVMCompiler {
     /// tinygrad's `LLVMCompiler.compile` raises RuntimeError, not CompileError; the CPU renderer is never
     /// searched by BEAM, which is what tells the two apart.
     fn compile(&self, src: &str) -> Result<Vec<u8>, CompileError> {
-        Ok(self.compile_ir(src).unwrap_or_else(|e| panic!("RuntimeError: {e}")))
+        Ok(self
+            .compile_ir(src)
+            .unwrap_or_else(|e| panic!("RuntimeError: {e}")))
     }
 }
 
 /// `CPULLVMCompiler(arch, cache_key)`, from the target's `<arch>,<cpu>[,<feats>...]`. A `native` cpu is the
 /// host's name, with the host's features appended.
 pub fn cpu_llvm_compiler(arch: &[&str], cache_key: Option<String>) -> LLVMCompiler {
-    assert!(arch.len() >= 2, "invalid arch string: {:?}, expected '<arch>,<cpu>,[<feats>]' (eg. 'x86_64,znver2')", arch.join(","));
+    assert!(
+        arch.len() >= 2,
+        "invalid arch string: {:?}, expected '<arch>,<cpu>,[<feats>]' (eg. 'x86_64,znver2')",
+        arch.join(",")
+    );
     let (a, mut cpu, feats) = (arch[0], arch[1].to_string(), &arch[2..]);
-    let mut featstr = feats.iter().map(|f| if f.starts_with('-') { f.to_string() } else { format!("+{f}") }).collect::<Vec<_>>().join(",");
+    let mut featstr = feats
+        .iter()
+        .map(|f| {
+            if f.starts_with('-') {
+                f.to_string()
+            } else {
+                format!("+{f}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     if cpu == "native" {
         let l = llvm();
         // SAFETY: both return messages LLVM allocated
         unsafe {
             cpu = l.take_message((l.LLVMGetHostCPUName)());
             let host = l.take_message((l.LLVMGetHostCPUFeatures)());
-            featstr = if featstr.is_empty() { host } else { format!("{featstr},{host}") };
+            featstr = if featstr.is_empty() {
+                host
+            } else {
+                format!("{featstr},{host}")
+            };
         }
     }
     // +reserve-x18 here does the same thing as -ffixed-x18 in ClangCompiler
-    let feats = format!("{}{featstr}", if a == "arm64" { "+reserve-x18," } else { "" });
+    let feats = format!(
+        "{}{featstr}",
+        if a == "arm64" { "+reserve-x18," } else { "" }
+    );
     LLVMCompiler::new(a, &cpu, &feats, cache_key)
 }

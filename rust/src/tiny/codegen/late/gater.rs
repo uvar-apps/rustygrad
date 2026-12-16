@@ -4,24 +4,40 @@
 use super::super::super::dtype::{Const, DType};
 use super::super::super::mixin::dtype::DTypeMixin;
 use super::super::super::mixin::elementwise::ElementwiseMixin;
+use super::super::super::uop::Ops;
 use super::super::super::uop::ops::{Arg, UOp};
 use super::super::super::uop::pattern::{PatternMatcher, UPat, rule};
-use super::super::super::uop::Ops;
 
 fn move_where_load(l: &UOp, a: &UOp) -> UOp {
-    l.with_src(vec![l.src()[0].clone(), a.cast(l.dtype()), l.src()[2].clone()])
+    l.with_src(vec![
+        l.src()[0].clone(),
+        a.cast(l.dtype()),
+        l.src()[2].clone(),
+    ])
 }
 fn ungate(x: &UOp, gate: &UOp) -> UOp {
     x.with_src(
         x.src()
             .iter()
-            .map(|s| if s.op() == Ops::WHERE && s.src()[0] == *gate && s.src()[2].is_invalid() { s.src()[1].clone() } else { s.clone() })
+            .map(|s| {
+                if s.op() == Ops::WHERE && s.src()[0] == *gate && s.src()[2].is_invalid() {
+                    s.src()[1].clone()
+                } else {
+                    s.clone()
+                }
+            })
             .collect(),
     )
 }
 fn gated_mop() -> UPat {
     UPat::ops(&[Ops::INDEX, Ops::SHRINK])
-        .src(vec![UPat::any_uop(), UPat::var("gate").where_(&UPat::any_uop(), &UPat::any_uop().arg(Arg::Const(Const::Invalid)))])
+        .src(vec![
+            UPat::any_uop(),
+            UPat::var("gate").where_(
+                UPat::any_uop(),
+                UPat::any_uop().arg(Arg::Const(Const::Invalid)),
+            ),
+        ])
         .named("mop")
         .allow_any_len()
 }
@@ -40,15 +56,15 @@ thread_local! {
         // Where after gated load becomes alt value
         rule(
             UPat::var("gate").where_(
-                &UPat::any_uop().load(vec![UPat::any_uop(), UPat::var_dt("gate", &[DType::Bool])]).named("l"),
-                &UPat::var("a"),
+                UPat::any_uop().load(vec![UPat::any_uop(), UPat::var_dt("gate", &[DType::Bool])]).named("l"),
+                UPat::var("a"),
             ),
             |m, _| move_where_load(&m["l"], &m["a"]),
         ),
         rule(
             UPat::var("gate").where_(
-                &UPat::var("a"),
-                &UPat::any_uop().load(vec![UPat::any_uop(), UPat::var_dt("gate", &[DType::Bool]).bitwise_not()]).named("l"),
+                UPat::var("a"),
+                UPat::any_uop().load(vec![UPat::any_uop(), UPat::var_dt("gate", &[DType::Bool]).bitwise_not()]).named("l"),
             ),
             |m, _| move_where_load(&m["l"], &m["a"]),
         ),

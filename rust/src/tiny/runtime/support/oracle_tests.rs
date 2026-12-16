@@ -8,7 +8,10 @@ use super::super::super::helpers::Target;
 use super::super::super::renderer::{Compiler, cstyle, llvmir};
 
 pub(super) fn unhex(h: &str) -> Vec<u8> {
-    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 /// Every source in `COMPILE_ORACLE` (`census_compiled.py`: tinygrad's bytes for each census kernel, read back
@@ -17,14 +20,22 @@ pub(super) fn unhex(h: &str) -> Vec<u8> {
 #[test]
 #[ignore = "needs COMPILE_ORACLE, tinygrad's compiled census sources"]
 fn compile_matches_tinygrad() {
-    let path = std::env::var("COMPILE_ORACLE").expect("set COMPILE_ORACLE");
-    let limit: usize = std::env::var("COMPILE_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+    let Some(path) = crate::tiny::oracle_env("COMPILE_ORACLE") else {
+        return;
+    };
+    let limit: usize = std::env::var("COMPILE_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(usize::MAX);
     let mut compilers: HashMap<(String, String), Rc<dyn Compiler>> = HashMap::new();
     let mut per: HashMap<String, (usize, usize, f64)> = HashMap::new();
     let mut bad: Vec<String> = vec![];
     for line in std::io::BufReader::new(std::fs::File::open(&path).unwrap()).lines() {
         let v: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-        let (rname, target) = (v["renderer"].as_str().unwrap().to_string(), v["target"].as_str().unwrap().to_string());
+        let (rname, target) = (
+            v["renderer"].as_str().unwrap().to_string(),
+            v["target"].as_str().unwrap().to_string(),
+        );
         let e = per.entry(rname.clone()).or_default();
         if e.0 >= limit {
             continue;
@@ -47,12 +58,26 @@ fn compile_matches_tinygrad() {
         let got = compiler.compile(v["source"].as_str().unwrap());
         e.2 += t0.elapsed().as_secs_f64();
         e.0 += 1;
-        let what = format!("{} {} {} ({})", v["run"].as_str().unwrap(), v["kernel"].as_str().unwrap(), v["kind"].as_str().unwrap(), rname);
+        let what = format!(
+            "{} {} {} ({})",
+            v["run"].as_str().unwrap(),
+            v["kernel"].as_str().unwrap(),
+            v["kind"].as_str().unwrap(),
+            rname
+        );
         match got {
             Ok(b) if b == want => e.1 += 1,
             Ok(b) => {
-                let first = b.iter().zip(&want).position(|(x, y)| x != y).unwrap_or(b.len().min(want.len()));
-                bad.push(format!("{what}: {} bytes vs tinygrad's {}, first difference at byte {first}", b.len(), want.len()));
+                let first = b
+                    .iter()
+                    .zip(&want)
+                    .position(|(x, y)| x != y)
+                    .unwrap_or(b.len().min(want.len()));
+                bad.push(format!(
+                    "{what}: {} bytes vs tinygrad's {}, first difference at byte {first}",
+                    b.len(),
+                    want.len()
+                ));
             }
             Err(err) => bad.push(format!("{what}: {err}")),
         }

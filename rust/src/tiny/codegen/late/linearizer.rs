@@ -5,9 +5,9 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use super::super::super::dtype::AddrSpace;
 use super::super::super::helpers::dedup;
+use super::super::super::uop::Ops;
 use super::super::super::uop::ops::{AxisType, UOp};
 use super::super::super::uop::pattern::{PatternMatcher, UPat, rule};
-use super::super::super::uop::Ops;
 
 /// `linearize(sink)`: a toposort with priority
 pub fn linearize(sink: &UOp) -> Vec<UOp> {
@@ -30,7 +30,11 @@ pub fn linearize(sink: &UOp) -> Vec<UOp> {
                 -20
             }
             Ops::BUFFER => {
-                if u.addrspace() == Some(AddrSpace::Local) { -17 } else { -18 }
+                if u.addrspace() == Some(AddrSpace::Local) {
+                    -17
+                } else {
+                    -18
+                }
             }
             Ops::LOAD => -1,                // place loads early
             Ops::STORE => 1,                // place stores late
@@ -50,20 +54,27 @@ pub fn linearize(sink: &UOp) -> Vec<UOp> {
             .then_with(|| match (pa.2, pb.2) {
                 (Some(x), Some(y)) => x.cmp(&y),
                 (None, None) => Ordering::Equal,
-                _ => panic!("TypeError: '<' not supported between instances of 'NoneType' and 'int'"),
+                _ => {
+                    panic!("TypeError: '<' not supported between instances of 'NoneType' and 'int'")
+                }
             })
             .then_with(|| a.tuplize_cmp(b))
     });
-    let nkey: HashMap<UOp, usize> = sorted.into_iter().enumerate().map(|(i, u)| (u, i)).collect();
+    let nkey: HashMap<UOp, usize> = sorted
+        .into_iter()
+        .enumerate()
+        .map(|(i, u)| (u, i))
+        .collect();
 
     // then force them to be toposorted in as close to the ideal order as possible
     let mut heap: BinaryHeap<(usize, usize)> = BinaryHeap::new();
     let mut by_key: HashMap<usize, UOp> = HashMap::new();
-    let push = |heap: &mut BinaryHeap<(usize, usize)>, by_key: &mut HashMap<usize, UOp>, u: &UOp| {
-        let k = nkey[u];
-        by_key.insert(k, u.clone());
-        heap.push((k, k));
-    };
+    let push =
+        |heap: &mut BinaryHeap<(usize, usize)>, by_key: &mut HashMap<usize, UOp>, u: &UOp| {
+            let k = nkey[u];
+            by_key.insert(k, u.clone());
+            heap.push((k, k));
+        };
     push(&mut heap, &mut by_key, sink);
     let mut newlst = vec![];
     while let Some((k, _)) = heap.pop() {
@@ -157,9 +168,16 @@ impl CFGContext {
             let mut order = v.clone();
             order.sort_by_key(|x| v.iter().filter(|u| deps[x].contains(u)).count());
             let zipped: Vec<(UOp, UOp)> = if k.op() == Ops::SINK {
-                order.iter().cloned().zip(order[1..].iter().cloned()).collect()
+                order
+                    .iter()
+                    .cloned()
+                    .zip(order[1..].iter().cloned())
+                    .collect()
             } else {
-                std::iter::once(k.src()[1].clone()).chain(order.iter().cloned()).zip(order.iter().cloned()).collect()
+                std::iter::once(k.src()[1].clone())
+                    .chain(order.iter().cloned())
+                    .zip(order.iter().cloned())
+                    .collect()
             };
             for (x, y) in zipped {
                 // TODO: this can happen! it causes infinite loop in shufflenet
@@ -173,10 +191,22 @@ impl CFGContext {
 
 fn do_split_ends(e: &UOp) -> UOp {
     let mut ret = e.src()[0].clone();
-    let rngs = dedup(e.src()[1..].iter().flat_map(|s| if s.op() == Ops::RANGE { vec![s.clone()] } else { s.ranges() }).collect::<Vec<_>>());
+    let rngs = dedup(
+        e.src()[1..]
+            .iter()
+            .flat_map(|s| {
+                if s.op() == Ops::RANGE {
+                    vec![s.clone()]
+                } else {
+                    s.ranges()
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
     let mut rngs = rngs;
     let key = |x: &UOp| -> (AxisType, Vec<i128>) { (x.axis_type(), x.axis_id()) };
-    rngs.sort_by(|a, b| key(b).cmp(&key(a)));
+    // descending and stable, as Python's sorted(..., reverse=True)
+    rngs.sort_by_key(|x| std::cmp::Reverse(key(x)));
     for r in rngs {
         ret = ret.end(&[r]);
     }

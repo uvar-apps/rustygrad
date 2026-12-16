@@ -24,37 +24,66 @@ fn drop_valid_stmts(valid: &UOp, idx: &UOp, height: i128, width: i128) -> Vec<UO
     // can drop valid if idx is out of bound when valid is False
     let mut drop_stmt = vec![];
     for (i, stmt) in valid.split_uop(Ops::AND).into_iter().enumerate() {
-        let Some((x, is_upper_bound, c)) = parse_valid(&stmt) else { continue };
+        let Some((x, is_upper_bound, c)) = parse_valid(&stmt) else {
+            continue;
+        };
 
         // for X0 + X1 + ... >= 1, check if it's out of bound when Xi = 0 for all i
         let terms = x.split_uop(Ops::ADD);
-        if !is_upper_bound && c == 1 && terms.iter().all(|u| group::IRREDUCIBLE.contains(u.op()) && ceq(u.vmin(), Const::Int(0))) {
+        if !is_upper_bound
+            && c == 1
+            && terms
+                .iter()
+                .all(|u| group::IRREDUCIBLE.contains(u.op()) && ceq(u.vmin(), Const::Int(0)))
+        {
             let testidx = terms.iter().fold(idx.clone(), |nowidx, u| {
-                let sub: HashMap<UOp, UOp> = [(u.clone(), u.const_like(Const::Int(0)))].into_iter().collect();
+                let sub: HashMap<UOp, UOp> = [(u.clone(), u.const_like(Const::Int(0)))]
+                    .into_iter()
+                    .collect();
                 nowidx.substitute(&sub, None, false)
             });
-            if testidx.index_ints(&[0]).vmax().py_lt(Const::Int(0)) || testidx.index_ints(&[1]).vmax().py_lt(Const::Int(0)) {
+            if testidx.index_ints(&[0]).vmax().py_lt(Const::Int(0))
+                || testidx.index_ints(&[1]).vmax().py_lt(Const::Int(0))
+            {
                 drop_stmt.push(stmt);
                 continue;
             }
         }
 
         // check if idx is out of bound when X is on the wrong side of the bound: X in [c+1, vmax] or [vmin, c-1]
-        let (lo, hi) = if is_upper_bound { (Const::Int(c + 1), x.vmax()) } else { (x.vmin(), Const::Int(c - 1)) };
+        let (lo, hi) = if is_upper_bound {
+            (Const::Int(c + 1), x.vmax())
+        } else {
+            (x.vmin(), Const::Int(c - 1))
+        };
         if lo.py_le(hi) {
             let fake = UOp::variable(&format!("fake{i}"), lo, hi, x.dtype());
-            let mut subs: Vec<HashMap<UOp, UOp>> = vec![[(x.clone(), fake.clone())].into_iter().collect()];
+            let mut subs: Vec<HashMap<UOp, UOp>> =
+                vec![[(x.clone(), fake.clone())].into_iter().collect()];
             // idx may not have X itself, so also substitute a term of X: v -> fake - (X - v)
-            if let Some(v) = terms.iter().find(|u| group::IRREDUCIBLE.contains(u.op()) && u.op() != Ops::CONST) {
+            if let Some(v) = terms
+                .iter()
+                .find(|u| group::IRREDUCIBLE.contains(u.op()) && u.op() != Ops::CONST)
+            {
                 let rest: Vec<UOp> = terms.iter().filter(|u| *u != v).cloned().collect();
                 if !rest.is_empty() {
-                    subs.push([(v.clone(), fake.sub(&rest[0].usum(&rest[1..])))].into_iter().collect());
+                    subs.push(
+                        [(v.clone(), fake.sub(rest[0].usum(&rest[1..])))]
+                            .into_iter()
+                            .collect(),
+                    );
                 }
             }
             let bounds = [width, height];
             let out = subs.iter().any(|sub| {
                 idx.src().iter().zip(bounds).any(|(coord, b)| {
-                    let testidx = graph_rewrite(&coord.substitute(sub, None, false), &sym(), None, false, None);
+                    let testidx = graph_rewrite(
+                        &coord.substitute(sub, None, false),
+                        &sym(),
+                        None,
+                        false,
+                        None,
+                    );
                     !testidx.vmin().py_lt(Const::Int(b)) || testidx.vmax().py_lt(Const::Int(0))
                 })
             });
@@ -68,7 +97,11 @@ fn drop_valid_stmts(valid: &UOp, idx: &UOp, height: i128, width: i128) -> Vec<UO
 
 fn simplify_valid_load(buf: &UOp, start_idx: &UOp, valid: &UOp) -> Option<UOp> {
     let idx = uop_given_valid(valid, start_idx, true);
-    if idx == *start_idx || idx == start_idx.simplify() { None } else { Some(buf.index(&[idx.valid(valid)])) }
+    if idx == *start_idx || idx == start_idx.simplify() {
+        None
+    } else {
+        Some(buf.index(&[idx.valid(valid)]))
+    }
 }
 
 fn simplify_valid_image_load(buf: &UOp, idx_y: &UOp, idx_x: &UOp, valid: &UOp) -> Option<UOp> {
@@ -88,7 +121,11 @@ fn simplify_valid_image_load(buf: &UOp, idx_y: &UOp, idx_x: &UOp, valid: &UOp) -
     if drop_stmt.is_empty() && idx == start_idx {
         return None;
     }
-    let ss: Vec<UOp> = valid.split_uop(Ops::AND).into_iter().filter(|s| !drop_stmt.contains(s)).collect();
+    let ss: Vec<UOp> = valid
+        .split_uop(Ops::AND)
+        .into_iter()
+        .filter(|s| !drop_stmt.contains(s))
+        .collect();
     let new_valid = (!ss.is_empty()).then(|| ss[0].uprod(&ss[1..]));
     let (idx_y, idx_x) = (idx.index_ints(&[1]), idx.index_ints(&[0]));
     Some(match new_valid {
@@ -108,8 +145,8 @@ thread_local! {
         rule(
             UPat::new(Ops::INDEX).src(vec![
                 UPat::var("buf"),
-                UPat::var("valid").where_(&UPat::var("idx_y"), &invalid_arg()),
-                UPat::var("valid").where_(&UPat::var("idx_x"), &invalid_arg()),
+                UPat::var("valid").where_(UPat::var("idx_y"), invalid_arg()),
+                UPat::var("valid").where_(UPat::var("idx_x"), invalid_arg()),
             ]),
             |m, _| simplify_valid_image_load(&m["buf"], &m["idx_y"], &m["idx_x"], &m["valid"]),
         ),
@@ -132,16 +169,25 @@ pub struct AddImageCtx {
 
 fn transform_to_image(ctx: &mut AddImageCtx, buf: &UOp, _x: &UOp) -> Option<UOp> {
     let image = getenv_int("IMAGE", 0);
-    if image == 0 || !["QCOM", "CL", "PYTHON", "NULL"].contains(&ctx.ren.target.device.as_str()) || ctx.read_write.contains(buf) {
+    if image == 0
+        || !["QCOM", "CL", "PYTHON", "NULL"].contains(&ctx.ren.target.device.as_str())
+        || ctx.read_write.contains(buf)
+    {
         return None;
     }
-    panic!("not ported yet: transform_to_image (IMAGE on {})", ctx.ren.target.device)
+    panic!(
+        "not ported yet: transform_to_image (IMAGE on {})",
+        ctx.ren.target.device
+    )
 }
 
 fn store_image(x: &UOp, d: &UOp) -> UOp {
     // image load/store is always float, a half image converts on store
     let as_float = |s: &UOp| {
-        if x.src()[0].dtype() == DType::F16 && s.op() == Ops::CAST && s.src()[0].dtype() == DType::F32 {
+        if x.src()[0].dtype() == DType::F16
+            && s.op() == Ops::CAST
+            && s.src()[0].dtype() == DType::F32
+        {
             s.src()[0].clone()
         } else {
             s.cast(DType::F32)
@@ -150,7 +196,9 @@ fn store_image(x: &UOp, d: &UOp) -> UOp {
     let lanes: Vec<UOp> = if d.op() == Ops::STACK {
         d.src().to_vec()
     } else {
-        let n = d.shape()[0].as_int().expect("not ported yet: a symbolic lane count");
+        let n = d.shape()[0]
+            .as_int()
+            .expect("not ported yet: a symbolic lane count");
         (0..n).map(|i| d.index_ints(&[i])).collect()
     };
     x.store(&UOp::stack(lanes.iter().map(as_float).collect()), None)
@@ -205,17 +253,38 @@ pub fn memory_coalescing(sink: &UOp, ren: &Renderer) -> UOp {
     // depth[u] is the lexicographically largest (GLOBAL stores, LOCAL stores) count on any chain u waits on, u included
     let mut depth: HashMap<UOp, (i64, i64)> = HashMap::new();
     for u in sink.toposort() {
-        let waits = u.src_without_body().iter().map(|s| depth[s]).max().unwrap_or((0, 0));
+        let waits = u
+            .src_without_body()
+            .iter()
+            .map(|s| depth[s])
+            .max()
+            .unwrap_or((0, 0));
         depth.insert(u.clone(), waits);
         if u.op() == Ops::STORE {
             let a = u.src()[0].addrspace();
-            depth.insert(u.clone(), (waits.0 + (a == Some(AddrSpace::Global)) as i64, waits.1 + (a == Some(AddrSpace::Local)) as i64));
+            depth.insert(
+                u.clone(),
+                (
+                    waits.0 + (a == Some(AddrSpace::Global)) as i64,
+                    waits.1 + (a == Some(AddrSpace::Local)) as i64,
+                ),
+            );
         }
         if matches!(u.op(), Ops::LOAD | Ops::STORE) {
-            assert!(u.src().len() == if u.op() == Ops::STORE { 2 } else { 1 }, "memory coalescing does not support gated loads/stores");
-            assert!(u.src()[0].op() == Ops::INDEX, "memory coalescing should be on INDEX, not {}", u.src()[0].op());
+            assert!(
+                u.src().len() == if u.op() == Ops::STORE { 2 } else { 1 },
+                "memory coalescing does not support gated loads/stores"
+            );
+            assert!(
+                u.src()[0].op() == Ops::INDEX,
+                "memory coalescing should be on INDEX, not {}",
+                u.src()[0].op()
+            );
             let isrc = u.src()[0].src();
-            assert!(isrc.len() == 2, "ValueError: too many values to unpack (expected 2)");
+            assert!(
+                isrc.len() == 2,
+                "ValueError: too many values to unpack (expected 2)"
+            );
             let (buf, idx_u) = (&isrc[0], &isrc[1]);
             if buf.addrspace() == Some(AddrSpace::Reg) {
                 continue;
@@ -239,12 +308,28 @@ pub fn memory_coalescing(sink: &UOp, ren: &Renderer) -> UOp {
             };
             // loads/stores only coalesce with others carrying the same arg (e.g. the nontemporal flag)
             // and the same depth (GLOBAL count only for GLOBAL accesses), so no merge closes a dependency cycle
-            let d = if buf.addrspace() == Some(AddrSpace::Global) { Depth::Global(waits.0) } else { Depth::Both(waits.0, waits.1) };
-            let key = MemKey { op: u.op(), buf: buf.clone(), root_src, valid, arg: u.arg().clone(), depth: d };
+            let d = if buf.addrspace() == Some(AddrSpace::Global) {
+                Depth::Global(waits.0)
+            } else {
+                Depth::Both(waits.0, waits.1)
+            };
+            let key = MemKey {
+                op: u.op(),
+                buf: buf.clone(),
+                root_src,
+                valid,
+                arg: u.arg().clone(),
+                depth: d,
+            };
             if !memory.contains_key(&key) {
                 keys.push(key.clone());
             }
-            memory.entry(key).or_default().entry(arg.as_int()).or_default().push(u.clone());
+            memory
+                .entry(key)
+                .or_default()
+                .entry(arg.as_int())
+                .or_default()
+                .push(u.clone());
         }
     }
 
@@ -260,9 +345,16 @@ pub fn memory_coalescing(sink: &UOp, ren: &Renderer) -> UOp {
         if ren.target.device == "DSP" {
             lengths = vec![128, 64, 32, 16, 8, 4];
             must_divide = false;
-        } else if ([DType::F32, DType::F16, DType::I32, DType::U32].contains(&bdt) || dtypes::FP8S.contains(&bdt)) && ren.supports_float4 {
+        } else if ([DType::F32, DType::F16, DType::I32, DType::U32].contains(&bdt)
+            || dtypes::FP8S.contains(&bdt))
+            && ren.supports_float4
+        {
             // TODO: a better way to get this than ctx
-            lengths = if bdt == DType::F16 && getenv_int("ALLOW_HALF8", 0) != 0 { vec![8, 4, 2] } else { vec![4, 2] };
+            lengths = if bdt == DType::F16 && getenv_int("ALLOW_HALF8", 0) != 0 {
+                vec![8, 4, 2]
+            } else {
+                vec![4, 2]
+            };
         }
         lengths.push(1); // worst case, it's not folded
         // do the grouping: runs of consecutive offsets
@@ -283,15 +375,24 @@ pub fn memory_coalescing(sink: &UOp, ren: &Renderer) -> UOp {
                 let oidx = offset.get_idx();
                 let length = *lengths
                     .iter()
-                    .find(|&&l| l as usize <= full_grp.len() && (!must_divide || oidx.divides(l).is_some()))
+                    .find(|&&l| {
+                        l as usize <= full_grp.len() && (!must_divide || oidx.divides(l).is_some())
+                    })
                     .expect("IndexError: list index out of range");
                 let rest = full_grp.split_off(length as usize);
                 let grp = std::mem::replace(&mut full_grp, rest);
-                assert!(op != Ops::STORE || grp.iter().all(|g| g.len() == 1), "attempting multiple stores");
+                assert!(
+                    op != Ops::STORE || grp.iter().all(|g| g.len() == 1),
+                    "attempting multiple stores"
+                );
                 if length == 1 {
                     continue;
                 }
-                let idx = UOp::new(Ops::SHRINK, vec![buf.clone(), offset, UOp::konst_int(length)], Arg::None);
+                let idx = UOp::new(
+                    Ops::SHRINK,
+                    vec![buf.clone(), offset, UOp::konst_int(length)],
+                    Arg::None,
+                );
                 if op == Ops::STORE {
                     let datas: Vec<UOp> = grp.iter().map(|g| g[0].src()[1].clone()).collect();
                     let store = idx.store(&UOp::stack(datas), None);

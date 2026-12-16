@@ -19,11 +19,21 @@ impl ClangCompiler {
     }
 
     pub fn with_cachekey(arch: &[&str], cachekey: &str) -> ClangCompiler {
-        assert!(arch.len() >= 2, "invalid arch string: {:?}, expected '<arch>,<cpu>,[<feats>]' (eg. 'x86_64,znver2')", arch.join(","));
+        assert!(
+            arch.len() >= 2,
+            "invalid arch string: {:?}, expected '<arch>,<cpu>,[<feats>]' (eg. 'x86_64,znver2')",
+            arch.join(",")
+        );
         let (a, cpu, feats) = (arch[0], arch[1], &arch[2..]);
         let args: Vec<String> = match a {
             "x86_64" => std::iter::once(format!("-march={cpu}"))
-                .chain(feats.iter().map(|f| if let Some(rest) = f.strip_prefix('-') { format!("-mno-{rest}") } else { format!("-m{f}") }))
+                .chain(feats.iter().map(|f| {
+                    if let Some(rest) = f.strip_prefix('-') {
+                        format!("-mno-{rest}")
+                    } else {
+                        format!("-m{f}")
+                    }
+                }))
                 .collect(),
             // on arm march means "runs on this arch and superset" instead of "optimize for this arch". x86 march == arm mcpu
             // x18 is a reserved platform register. It is clobbered on context switch in macos and is used to store TEB pointer in windows on arm
@@ -32,21 +42,37 @@ impl ClangCompiler {
                 format!(
                     "-mcpu={}",
                     std::iter::once(cpu.to_string())
-                        .chain(feats.iter().map(|f| if let Some(rest) = f.strip_prefix('-') { format!("no{rest}") } else { f.to_string() }))
+                        .chain(
+                            feats
+                                .iter()
+                                .map(|f| if let Some(rest) = f.strip_prefix('-') {
+                                    format!("no{rest}")
+                                } else {
+                                    f.to_string()
+                                })
+                        )
                         .collect::<Vec<_>>()
                         .join("+")
                 ),
             ],
             "riscv64" => vec![format!(
                 "-march={}",
-                std::iter::once(if cpu == "native" { "rv64g".to_string() } else { cpu.to_string() })
-                    .chain(feats.iter().map(|f| f.to_string()))
-                    .collect::<Vec<_>>()
-                    .join("_")
+                std::iter::once(if cpu == "native" {
+                    "rv64g".to_string()
+                } else {
+                    cpu.to_string()
+                })
+                .chain(feats.iter().map(|f| f.to_string()))
+                .collect::<Vec<_>>()
+                .join("_")
             )],
             _ => panic!("RuntimeError: unsupported arch: {a:?}"),
         };
-        ClangCompiler { arch: a.to_string(), args, cachekey: format!("{cachekey}_{}", arch.join("_")) }
+        ClangCompiler {
+            arch: a.to_string(),
+            args,
+            cachekey: format!("{cachekey}_{}", arch.join("_")),
+        }
     }
 }
 
@@ -61,7 +87,18 @@ impl Compiler for ClangCompiler {
         let cc = std::env::var("CC").unwrap_or_else(|_| "clang".into());
         let target = format!("--target={}-none-unknown-elf", self.arch);
         let mut child = Command::new(&cc)
-            .args(["-c", "-x", "c", "-O2", "-fPIC", "-ffreestanding", "-fno-math-errno", "-nostdlib", "-fno-ident", &target])
+            .args([
+                "-c",
+                "-x",
+                "c",
+                "-O2",
+                "-fPIC",
+                "-ffreestanding",
+                "-fno-math-errno",
+                "-nostdlib",
+                "-fno-ident",
+                &target,
+            ])
             .args(&self.args)
             .args(["-", "-o", "-"])
             .stdin(Stdio::piped())

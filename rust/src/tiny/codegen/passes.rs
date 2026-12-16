@@ -10,10 +10,10 @@ use super::super::helpers::all_same;
 use super::super::mixin::dtype::DTypeMixin;
 use super::super::mixin::elementwise::ElementwiseMixin;
 use super::super::mixin::movement::MovementMixin;
+use super::super::uop::movement::mop_cleanup;
 use super::super::uop::ops::{Arg, AxisType, Sint, UOp, broadcast_shape, identity_element};
 use super::super::uop::pattern::{PatternMatcher, UPat, rule};
 use super::super::uop::symbolic::pm_clean_up_group_sink;
-use super::super::uop::movement::mop_cleanup;
 use super::super::uop::{Ops, group};
 use super::indexing::{BufferizeOpts, argsort, stack_select};
 use super::prepare::{in_memory, mop_index, pm_mops};
@@ -23,6 +23,8 @@ use super::simplify::pm_flatten_range;
 pub struct Slots(pub i128);
 
 impl Slots {
+    /// `next(counter)`. A never-ending `Iterator` would only add an `unwrap` at each call.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> i128 {
         let v = self.0;
         self.0 += 1;
@@ -35,14 +37,22 @@ fn slots(ctx: &mut dyn Any) -> &mut Slots {
 }
 
 fn ints(s: &[Sint]) -> Vec<i128> {
-    s.iter().map(|x| x.as_int().unwrap_or_else(|| panic!("not ported yet: a symbolic dim in {s:?}"))).collect()
+    s.iter()
+        .map(|x| {
+            x.as_int()
+                .unwrap_or_else(|| panic!("not ported yet: a symbolic dim in {s:?}"))
+        })
+        .collect()
 }
 
 /// `itertools.product(*[range(n) for n in dims])`
 fn product(dims: &[i128]) -> Vec<Vec<i128>> {
     let mut out: Vec<Vec<i128>> = vec![vec![]];
     for &n in dims {
-        out = out.into_iter().flat_map(|p| (0..n).map(move |i| [p.clone(), vec![i]].concat())).collect();
+        out = out
+            .into_iter()
+            .flat_map(|p| (0..n).map(move |i| [p.clone(), vec![i]].concat()))
+            .collect();
     }
     out
 }
@@ -97,23 +107,51 @@ fn expand_reduce(r: &UOp) -> Option<UOp> {
     let src0 = &r.src()[0];
     let shape = src0.shape();
     let mut perm: Vec<isize> = new_axes.iter().map(|&i| i as isize).collect();
-    perm.extend((0..shape.len()).filter(|i| !new_axes.contains(i)).map(|i| i as isize));
-    let out_shape: Vec<Sint> = shape.iter().enumerate().map(|(i, s)| if new_axes.contains(&i) { Sint::Int(1) } else { s.clone() }).collect();
-    let red = src0.permute(&perm).reduce_arg(&range_srcs, Arg::tuple([arg[0].clone(), Arg::int(new_axes.len() as i128)]));
+    perm.extend(
+        (0..shape.len())
+            .filter(|i| !new_axes.contains(i))
+            .map(|i| i as isize),
+    );
+    let out_shape: Vec<Sint> = shape
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if new_axes.contains(&i) {
+                Sint::Int(1)
+            } else {
+                s.clone()
+            }
+        })
+        .collect();
+    let red = src0.permute(&perm).reduce_arg(
+        &range_srcs,
+        Arg::tuple([arg[0].clone(), Arg::int(new_axes.len() as i128)]),
+    );
     Some(red.reshape(&out_shape))
 }
 
 fn contract_axis(u: &UOp, dims: &[usize]) -> UOp {
-    let mut perm: Vec<isize> = (0..u.ndim()).filter(|i| !dims.contains(i)).map(|i| i as isize).collect();
+    let mut perm: Vec<isize> = (0..u.ndim())
+        .filter(|i| !dims.contains(i))
+        .map(|i| i as isize)
+        .collect();
     perm.extend(dims.iter().map(|&d| d as isize));
     u.permute(&perm).flatten(-(dims.len() as isize), -1)
 }
 
 fn unroll_axis(u: &UOp, dims: &[usize], sizes: &[Sint]) -> UOp {
     let out = u.unflatten(-1, sizes);
-    let mut order: Vec<i128> = (0..out.ndim()).filter(|i| !dims.contains(i)).map(|i| i as i128).collect();
+    let mut order: Vec<i128> = (0..out.ndim())
+        .filter(|i| !dims.contains(i))
+        .map(|i| i as i128)
+        .collect();
     order.extend(dims.iter().map(|&d| d as i128));
-    out.permute(&argsort(&order).into_iter().map(|i| i as isize).collect::<Vec<_>>())
+    out.permute(
+        &argsort(&order)
+            .into_iter()
+            .map(|i| i as isize)
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn expand_wmma(ctx: &RangeMap, u: &UOp) -> Option<UOp> {
@@ -124,14 +162,33 @@ fn expand_wmma(ctx: &RangeMap, u: &UOp) -> Option<UOp> {
     let axes = arg[3].as_tuple().to_vec();
     let dims: Vec<Vec<usize>> = axes
         .iter()
-        .map(|upcast_axes| upcast_axes.as_tuple().iter().map(|p| range_map_get(ctx, &p.as_tuple()[0]).expect("KeyError")).collect())
+        .map(|upcast_axes| {
+            upcast_axes
+                .as_tuple()
+                .iter()
+                .map(|p| range_map_get(ctx, &p.as_tuple()[0]).expect("KeyError"))
+                .collect()
+        })
         .collect();
     let wmma = u.replace(
         None,
-        Some(vec![contract_axis(&u.src()[0], &dims[0]), contract_axis(&u.src()[1], &dims[1]), u.src()[2].clone()]),
-        Some(Arg::tuple([arg[0].clone(), arg[1].clone(), arg[2].clone(), Arg::None])),
+        Some(vec![
+            contract_axis(&u.src()[0], &dims[0]),
+            contract_axis(&u.src()[1], &dims[1]),
+            u.src()[2].clone(),
+        ]),
+        Some(Arg::tuple([
+            arg[0].clone(),
+            arg[1].clone(),
+            arg[2].clone(),
+            Arg::None,
+        ])),
     );
-    let sizes: Vec<Sint> = axes[2].as_tuple().iter().map(|p| Sint::Int(p.as_tuple()[1].as_int())).collect();
+    let sizes: Vec<Sint> = axes[2]
+        .as_tuple()
+        .iter()
+        .map(|p| Sint::Int(p.as_tuple()[1].as_int()))
+        .collect();
     Some(unroll_axis(&wmma, &dims[2], &sizes))
 }
 
@@ -169,8 +226,15 @@ fn expand_broadcast(x: &UOp) -> Option<UOp> {
 }
 
 fn broadcast_and_devec_wmma(b: &UOp) -> Option<UOp> {
-    let shapes: Vec<_> = b.src().iter().map(|u| u.shape()[..u.ndim() - 1].to_vec().into()).collect::<Vec<_>>();
-    if shapes.iter().all(|s: &super::super::uop::ops::Shape| s.is_empty()) {
+    let shapes: Vec<_> = b
+        .src()
+        .iter()
+        .map(|u| u.shape()[..u.ndim() - 1].to_vec().into())
+        .collect::<Vec<_>>();
+    if shapes
+        .iter()
+        .all(|s: &super::super::uop::ops::Shape| s.is_empty())
+    {
         return None;
     }
     let shape = broadcast_shape(&shapes);
@@ -199,28 +263,28 @@ fn wmma_add_permute(permute: &UOp) -> (Vec<isize>, Vec<isize>) {
 
 thread_local! {
     static PM_WMMA_ADD: PatternMatcher = PatternMatcher::new(vec![
-        rule(UPat::new(Ops::WMMA).named("wmma").add(&UPat::var("add")), |m, _| {
+        rule(UPat::new(Ops::WMMA).named("wmma").add(UPat::var("add")), |m, _| {
             let (wmma, add) = (&m["wmma"], &m["add"]);
             UOp::new(Ops::WMMA, vec![wmma.src()[0].clone(), wmma.src()[1].clone(), wmma.src()[2].add(add)], wmma.arg().clone())
         }),
         // push permute/reshape to the other side of the add
         rule(
-            UPat::new(Ops::PERMUTE).src(vec![UPat::new(Ops::WMMA).named("wmma"), UPat::any_uop()]).named("permute").add(&UPat::var("add")),
+            UPat::new(Ops::PERMUTE).src(vec![UPat::new(Ops::WMMA).named("wmma"), UPat::any_uop()]).named("permute").add(UPat::var("add")),
             |m, _| {
                 let (wmma, permute, add) = (&m["wmma"], &m["permute"], &m["add"]);
                 let (p, inv) = wmma_add_permute(permute);
-                wmma.add(&add.permute(&inv)).permute(&p)
+                wmma.add(add.permute(&inv)).permute(&p)
             },
         ),
         rule(
             UPat::new(Ops::PERMUTE)
                 .src(vec![UPat::new(Ops::RESHAPE).src(vec![UPat::new(Ops::WMMA).named("wmma"), UPat::any_uop()]).named("reshape"), UPat::any_uop()])
                 .named("permute")
-                .add(&UPat::var("add")),
+                .add(UPat::var("add")),
             |m, _| {
                 let (wmma, reshape, permute, add) = (&m["wmma"], &m["reshape"], &m["permute"], &m["add"]);
                 let (p, inv) = wmma_add_permute(permute);
-                wmma.add(&add.permute(&inv).reshape(&wmma.shape())).reshape(&reshape.shape()).permute(&p)
+                wmma.add(add.permute(&inv).reshape(&wmma.shape())).reshape(&reshape.shape()).permute(&p)
             },
         ),
     ]);
@@ -260,32 +324,66 @@ fn do_devectorize(b: &UOp) -> Option<UOp> {
         return None;
     }
     // broadcasting needs to be already unpacked, Invalid matches any dtype and shape
-    if !b.src().iter().all(|x| x.shape() == bshape || x.base().is_invalid()) {
+    if !b
+        .src()
+        .iter()
+        .all(|x| x.shape() == bshape || x.base().is_invalid())
+    {
         return None;
     }
-    let dims: Vec<Vec<UOp>> = ints(&bshape).into_iter().map(|n| (0..n).map(UOp::konst_int).collect()).collect();
+    let dims: Vec<Vec<UOp>> = ints(&bshape)
+        .into_iter()
+        .map(|n| (0..n).map(UOp::konst_int).collect())
+        .collect();
     let mut idxs: Vec<Vec<UOp>> = vec![vec![]];
     for d in &dims {
-        idxs = idxs.into_iter().flat_map(|p| d.iter().map(move |c| [p.clone(), vec![c.clone()]].concat())).collect();
+        idxs = idxs
+            .into_iter()
+            .flat_map(|p| d.iter().map(move |c| [p.clone(), vec![c.clone()]].concat()))
+            .collect();
     }
     let src: Vec<UOp> = idxs
         .iter()
         .map(|idx_c| {
-            b.with_src(b.src().iter().map(|x| if x.base().is_invalid() { x.base() } else { index_lane(x, idx_c) }).collect())
+            b.with_src(
+                b.src()
+                    .iter()
+                    .map(|x| {
+                        if x.base().is_invalid() {
+                            x.base()
+                        } else {
+                            index_lane(x, idx_c)
+                        }
+                    })
+                    .collect(),
+            )
         })
         .collect();
-    Some(if b.op() != Ops::STORE { UOp::stack(src).reshape(&bshape) } else { UOp::group(src) })
+    Some(if b.op() != Ops::STORE {
+        UOp::stack(src).reshape(&bshape)
+    } else {
+        UOp::group(src)
+    })
 }
 
 fn do_stack_wmma(u: &UOp) -> Option<UOp> {
-    if u.src().iter().all(|x| matches!(x.op(), Ops::STACK | Ops::WMMA)) {
+    if u.src()
+        .iter()
+        .all(|x| matches!(x.op(), Ops::STACK | Ops::WMMA))
+    {
         return None;
     }
     assert!(u.shape().len() == 1);
     let src: Vec<UOp> = u
         .src()
         .iter()
-        .map(|b| if b.op() != Ops::STACK { UOp::stack((0..b.max_numel()).map(|i| b.index_ints(&[i])).collect()) } else { b.clone() })
+        .map(|b| {
+            if b.op() != Ops::STACK {
+                UOp::stack((0..b.max_numel()).map(|i| b.index_ints(&[i])).collect())
+            } else {
+                b.clone()
+            }
+        })
         .collect();
     Some(u.with_src(src))
 }
@@ -307,7 +405,7 @@ thread_local! {
         rule(UPat::new(Ops::INDEX).src(vec![UPat::new(Ops::STACK).named("a"), UPat::var("i")]), |m, _| {
             let (a, i) = (&m["a"], &m["i"]);
             (i.shape().is_empty() && a.ndim() == 1)
-                .then(|| i.get_valid().where_(&stack_select(&i.get_idx(), a.src()), a.dtype().konst(Const::Int(0))))
+                .then(|| i.get_valid().where_(stack_select(&i.get_idx(), a.src()), a.dtype().konst(Const::Int(0))))
         }),
     ]));
 }
@@ -321,8 +419,10 @@ pub fn devectorizer2() -> PatternMatcher {
 
 fn fix_group_for_reduce(x: &UOp) -> Option<UOp> {
     let threads = [AxisType::WARP, AxisType::LOCAL];
-    let (reduce_gfr, reduce_r): (Vec<UOp>, Vec<UOp>) =
-        x.src()[1..].iter().cloned().partition(|u| u.op() == Ops::RANGE && threads.contains(&u.axis_type()));
+    let (reduce_gfr, reduce_r): (Vec<UOp>, Vec<UOp>) = x.src()[1..]
+        .iter()
+        .cloned()
+        .partition(|u| u.op() == Ops::RANGE && threads.contains(&u.axis_type()));
     if reduce_gfr.is_empty() {
         return None;
     }
@@ -339,10 +439,18 @@ fn fix_group_for_reduce(x: &UOp) -> Option<UOp> {
             r.with_arg(Arg::tuple(a))
         })
         .collect();
-    let buf = ret.bufferize(&reduce_gfr, BufferizeOpts::new(None, AddrSpace::Local).arg()).index(&reduce_weak);
+    let buf = ret
+        .bufferize(
+            &reduce_gfr,
+            BufferizeOpts::new(None, AddrSpace::Local).arg(),
+        )
+        .index(&reduce_weak);
     // do the final reduce (if/barrier are added in gpudims step)
     // NOTE: we remove all horizontal reduces here, they remain in the first reduce
-    Some(buf.reduce_arg(&reduce_weak, Arg::tuple([x.arg().as_tuple()[0].clone(), Arg::int(0)])))
+    Some(buf.reduce_arg(
+        &reduce_weak,
+        Arg::tuple([x.arg().as_tuple()[0].clone(), Arg::int(0)]),
+    ))
 }
 
 fn merge_reduce_ends(sink: &UOp) -> Option<UOp> {
@@ -361,16 +469,29 @@ fn merge_reduce_ends(sink: &UOp) -> Option<UOp> {
         }
     }
     let mut subs: HashMap<UOp, UOp> = HashMap::new();
-    let mut next_axis = bs.iter().filter(|u| u.op() == Ops::RANGE).map(|u| u.axis_id()[0]).max().unwrap_or(-1) + 1;
+    let mut next_axis = bs
+        .iter()
+        .filter(|u| u.op() == Ops::RANGE)
+        .map(|u| u.axis_id()[0])
+        .max()
+        .unwrap_or(-1)
+        + 1;
     for (r, ends) in &range_to_ends {
-        if ends.len() <= 1 || ends.iter().any(|a| ends.iter().any(|b| b.backward_slice().contains(a))) {
+        if ends.len() <= 1
+            || ends
+                .iter()
+                .any(|a| ends.iter().any(|b| b.backward_slice().contains(a)))
+        {
             continue;
         }
         // by_ctx: dict[frozenset[UOp], list[UOp]]
         let mut by_ctx: Vec<(Vec<UOp>, Vec<UOp>)> = vec![];
         for e in ends {
             let key = e.ranges();
-            match by_ctx.iter_mut().find(|(k, _)| k.len() == key.len() && k.iter().all(|x| key.contains(x))) {
+            match by_ctx
+                .iter_mut()
+                .find(|(k, _)| k.len() == key.len() && k.iter().all(|x| key.contains(x)))
+            {
                 Some(g) => g.1.push(e.clone()),
                 None => by_ctx.push((key, vec![e.clone()])),
             }
@@ -383,7 +504,8 @@ fn merge_reduce_ends(sink: &UOp) -> Option<UOp> {
                     .enumerate()
                     .map(|(j, rr)| {
                         let id = rr.axis_id();
-                        let mut a = vec![Arg::Axis(rr.axis_type()), Arg::int(next_axis + j as i128)];
+                        let mut a =
+                            vec![Arg::Axis(rr.axis_type()), Arg::int(next_axis + j as i128)];
                         a.extend(id[1..].iter().map(|&k| Arg::int(k)));
                         rr.with_arg(Arg::tuple(a))
                     })
@@ -393,7 +515,16 @@ fn merge_reduce_ends(sink: &UOp) -> Option<UOp> {
                 next_axis += r.len() as i128;
             }
             let zip: HashMap<UOp, UOp> = r.iter().cloned().zip(tr.iter().cloned()).collect();
-            let mapped: Vec<UOp> = group.iter().map(|e| if i > 0 { e.substitute(&zip, None, false) } else { e.clone() }).collect();
+            let mapped: Vec<UOp> = group
+                .iter()
+                .map(|e| {
+                    if i > 0 {
+                        e.substitute(&zip, None, false)
+                    } else {
+                        e.clone()
+                    }
+                })
+                .collect();
             let merged = if mapped.len() == 1 {
                 mapped[0].clone()
             } else {
@@ -404,7 +535,11 @@ fn merge_reduce_ends(sink: &UOp) -> Option<UOp> {
             }
         }
     }
-    if subs.is_empty() { None } else { Some(sink.substitute(&subs, None, false)) }
+    if subs.is_empty() {
+        None
+    } else {
+        Some(sink.substitute(&subs, None, false))
+    }
 }
 
 fn lower_reduce(ctx: &mut Slots, r: &UOp) -> UOp {
@@ -414,21 +549,34 @@ fn lower_reduce(ctx: &mut Slots, r: &UOp) -> UOp {
     let (op, horizontal) = (arg[0].as_ops(), arg[1].as_int() as usize);
     let vals: Vec<UOp> = if horizontal > 0 {
         let ms = inp.max_shape();
-        product(&ms[..horizontal]).into_iter().map(|idx| inp.index_ints(&idx)).collect()
+        product(&ms[..horizontal])
+            .into_iter()
+            .map(|idx| inp.index_ints(&idx))
+            .collect()
     } else {
         vec![inp.clone()]
     };
-    let ret = vals[1..].iter().fold(vals[0].clone(), |x, y| x.alu(op, std::slice::from_ref(y)));
+    let ret = vals[1..]
+        .iter()
+        .fold(vals[0].clone(), |x, y| x.alu(op, std::slice::from_ref(y)));
     if r.src().len() == 1 {
         return ret;
     }
     let acc = r.alloc_like(ctx.next(), AddrSpace::Reg);
-    let input_ranges: Vec<UOp> = inp.ranges().into_iter().filter(|x| !r.src()[1..].contains(x)).collect();
-    let acc_init = acc.after(&input_ranges).store(&UOp::konst(identity_element(op, r.dtype()), None), None);
+    let input_ranges: Vec<UOp> = inp
+        .ranges()
+        .into_iter()
+        .filter(|x| !r.src()[1..].contains(x))
+        .collect();
+    let acc_init = acc
+        .after(&input_ranges)
+        .store(&UOp::konst(identity_element(op, r.dtype()), None), None);
     let mut deps = vec![acc_init];
     deps.extend_from_slice(&r.src()[1..]);
     let acc_initted = acc.after(&deps);
-    let acc_out = acc_initted.store(&acc_initted.alu(op, &[ret]), None).end(&r.src()[1..]);
+    let acc_out = acc_initted
+        .store(&acc_initted.alu(op, &[ret]), None)
+        .end(&r.src()[1..]);
     acc.after(&[acc_out]).load(&[])
 }
 
@@ -459,11 +607,17 @@ fn maybe_load(u: &UOp) -> UOp {
 fn add_local_buffer(ctx: &mut Slots, x: &UOp) -> UOp {
     let addrspace = x.arg().as_bufferize().addrspace;
     let upstream_locals: Vec<UOp> = if addrspace == AddrSpace::Local {
-        x.ranges().into_iter().filter(|u| matches!(u.axis_type(), AxisType::WARP | AxisType::LOCAL)).collect()
+        x.ranges()
+            .into_iter()
+            .filter(|u| matches!(u.axis_type(), AxisType::WARP | AxisType::LOCAL))
+            .collect()
     } else {
         vec![]
     };
-    let mut shape: Vec<Sint> = upstream_locals.iter().map(|u| Sint::Int(u.vmax().as_int() + 1)).collect();
+    let mut shape: Vec<Sint> = upstream_locals
+        .iter()
+        .map(|u| Sint::Int(u.vmax().as_int() + 1))
+        .collect();
     shape.extend(x.max_shape().into_iter().map(Sint::Int));
     let buf = UOp::alloc(&shape, x.dtype(), ctx.next(), addrspace);
     let mut idx = upstream_locals.clone();
@@ -552,7 +706,10 @@ fn add_war_barrier(end: &UOp) -> Option<UOp> {
     let rngs: Vec<UOp> = end
         .ended_ranges()
         .into_iter()
-        .filter(|r| matches!(r.axis_type(), AxisType::WEAK | AxisType::LOOP) && Const::Int(0).py_lt(r.vmax()))
+        .filter(|r| {
+            matches!(r.axis_type(), AxisType::WEAK | AxisType::LOOP)
+                && Const::Int(0).py_lt(r.vmax())
+        })
         .collect();
     if rngs.is_empty() || end.src()[0].op() == Ops::BARRIER {
         return None;
@@ -565,10 +722,17 @@ fn add_war_barrier(end: &UOp) -> Option<UOp> {
         .map(UOp::buf_uop)
         .collect();
     // a load whose buffer matches a local store's buffer is necessarily a local load
-    if !sl.iter().any(|x| x.op() == Ops::LOAD && store_bufs.contains(&x.src()[0].buf_uop())) {
+    if !sl
+        .iter()
+        .any(|x| x.op() == Ops::LOAD && store_bufs.contains(&x.src()[0].buf_uop()))
+    {
         return None;
     }
-    let mut src = vec![UOp::new(Ops::BARRIER, vec![end.src()[0].clone()], Arg::None)];
+    let mut src = vec![UOp::new(
+        Ops::BARRIER,
+        vec![end.src()[0].clone()],
+        Arg::None,
+    )];
     src.extend_from_slice(&end.src()[1..]);
     Some(end.with_src(src))
 }

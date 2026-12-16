@@ -46,7 +46,10 @@ pub fn mop_index(r: &UOp, idx: &UOp) -> Option<UOp> {
         if r.op() != Ops::RESHAPE
             || src_prefix < 0
             || in_shape[src_prefix as usize..].len() != tail.len()
-            || !in_shape[src_prefix as usize..].iter().zip(tail).all(|(a, b)| sint_eq(a, b))
+            || !in_shape[src_prefix as usize..]
+                .iter()
+                .zip(tail)
+                .all(|(a, b)| sint_eq(a, b))
         {
             return None;
         }
@@ -58,14 +61,24 @@ pub fn mop_index(r: &UOp, idx: &UOp) -> Option<UOp> {
     for i in &new_idxs {
         kept.extend(valid_of(i).split_uop(Ops::AND));
     }
-    let dropped =
-        dedup(idxs.iter().flat_map(|i| valid_of(i).split_uop(Ops::AND)).filter(|c| !kept.contains(c)).collect::<Vec<_>>());
+    let dropped = dedup(
+        idxs.iter()
+            .flat_map(|i| valid_of(i).split_uop(Ops::AND))
+            .filter(|c| !kept.contains(c))
+            .collect::<Vec<_>>(),
+    );
     let ret = r.src()[0].index_with(&new_idxs, idx.arg().clone());
     if partial && ret.shape() != idx.shape() {
         return None;
     }
     // the gates the movement op dropped from the indexes still gate the value
-    Some(if dropped.is_empty() { ret } else { dropped[0].uprod(&dropped[1..]).where_(&ret, ret.dtype().konst(Const::Int(0))) })
+    Some(if dropped.is_empty() {
+        ret
+    } else {
+        dropped[0]
+            .uprod(&dropped[1..])
+            .where_(&ret, ret.dtype().konst(Const::Int(0)))
+    })
 }
 
 /// `expand_bitcast(bc)`: a shape-changing bitcast of a value, as shifts and ors of the narrower words.
@@ -82,7 +95,10 @@ pub fn expand_bitcast(bc: &UOp) -> Option<UOp> {
         let rate = ns / os;
         let shape = x.shape();
         let mut s: Vec<Sint> = shape[..shape.len() - 1].to_vec();
-        s.push(sint_floordiv(&shape[shape.len() - 1], &Sint::Int(rate as i128)));
+        s.push(sint_floordiv(
+            &shape[shape.len() - 1],
+            &Sint::Int(rate as i128),
+        ));
         s.push(Sint::Int(rate as i128));
         let tmp = tmp.reshape(&s);
         let parts: Vec<UOp> = (0..rate)
@@ -92,15 +108,30 @@ pub fn expand_bitcast(bc: &UOp) -> Option<UOp> {
                 tmp.shrink(&arg).cast(new_uint).lshift((8 * i * os) as i128)
             })
             .collect();
-        return Some(parts[0].usum(&parts[1..]).squeeze(Some(&[-1])).bitcast(bc.dtype()));
+        return Some(
+            parts[0]
+                .usum(&parts[1..])
+                .squeeze(Some(&[-1]))
+                .bitcast(bc.dtype()),
+        );
     }
-    let parts: Vec<UOp> = (0..os / ns).map(|i| tmp.rshift((8 * i * ns) as i128)).collect();
-    Some(UOp::stack_dim(parts, -1).flatten(-2, -1).cast(new_uint).bitcast(bc.dtype()))
+    let parts: Vec<UOp> = (0..os / ns)
+        .map(|i| tmp.rshift((8 * i * ns) as i128))
+        .collect();
+    Some(
+        UOp::stack_dim(parts, -1)
+            .flatten(-2, -1)
+            .cast(new_uint)
+            .bitcast(bc.dtype()),
+    )
 }
 
 /// `in_memory(u)`
 pub fn in_memory(u: &UOp) -> bool {
-    matches!(u.addrspace(), Some(AddrSpace::Global | AddrSpace::Local | AddrSpace::Reg))
+    matches!(
+        u.addrspace(),
+        Some(AddrSpace::Global | AddrSpace::Local | AddrSpace::Reg)
+    )
 }
 
 thread_local! {
@@ -109,13 +140,13 @@ thread_local! {
         rule(UPat::opset(group::MOVEMENT).named("r").f_named(Ops::INDEX, "idx").allow_any_len(), |m, _| mop_index(&m["r"], &m["idx"])),
         // A store through a padded view gates the destination index, not its loaded value.
         rule(
-            UPat::var("a").where_(&UPat::var("b").where_(&UPat::var("dst"), 0), &UPat::var("pad")).store(vec![UPat::var("val")]),
+            UPat::var("a").where_(UPat::var("b").where_(UPat::var("dst"), 0), UPat::var("pad")).store(vec![UPat::var("val")]),
             |m, _| {
                 m["pad"].is_invalid().then(|| m["a"].bitwise_and(&m["b"]).where_(&m["dst"], 0).store(&m["val"], None))
             },
         ),
         rule(
-            UPat::var("cond").where_(&UPat::var("buf").index(vec![UPat::var("idx")]), 0).store(vec![UPat::var("val")]),
+            UPat::var("cond").where_(UPat::var("buf").index(vec![UPat::var("idx")]), 0).store(vec![UPat::var("val")]),
             |m, _| m["buf"].index(&[m["idx"].valid(&m["cond"])]).store(&m["val"], None),
         ),
         // storage moves movement ops and INDEX after AFTER

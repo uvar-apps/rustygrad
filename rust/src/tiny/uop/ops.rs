@@ -21,13 +21,14 @@ use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
 use super::super::dtype::{
-    AddrSpace, Const, DType, dtypes, least_upper_dtype, least_upper_float, py_float_repr, strong_dtype, truncate,
+    AddrSpace, Const, DType, dtypes, least_upper_dtype, least_upper_float, py_float_repr,
+    strong_dtype, truncate,
 };
 use super::super::helpers::{self, cdiv, cmod, floordiv, floormod};
+use super::super::mixin::Operand;
 use super::super::mixin::dtype::DTypeMixin;
 use super::super::mixin::elementwise::ElementwiseMixin;
 use super::super::mixin::movement::MovementMixin;
-use super::super::mixin::Operand;
 use super::{OpSet, Ops, group};
 
 // ---------------------------------------------------------------------------------------------
@@ -170,8 +171,24 @@ impl PartialEq for ParamArg {
 impl Eq for ParamArg {}
 impl Hash for ParamArg {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        (self.slot, self.dtype, self.vmin_vmax, &self.name, self.addrspace, &self.device).hash(h);
-        (self.volatile, self.image, &self.buffer, self.bind_on_realize, self.val, &self.spec).hash(h);
+        (
+            self.slot,
+            self.dtype,
+            self.vmin_vmax,
+            &self.name,
+            self.addrspace,
+            &self.device,
+        )
+            .hash(h);
+        (
+            self.volatile,
+            self.image,
+            &self.buffer,
+            self.bind_on_realize,
+            self.val,
+            &self.spec,
+        )
+            .hash(h);
     }
 }
 
@@ -223,7 +240,11 @@ impl ParamArg {
             args.push(format!("spec={}", s.repr()));
         }
         if let Some(b) = &self.buffer {
-            let dev = self.device.as_ref().map(|d| d.repr()).unwrap_or_else(|| "None".into());
+            let dev = self
+                .device
+                .as_ref()
+                .map(|d| d.repr())
+                .unwrap_or_else(|| "None".into());
             args.push(format!(
                 "buffer=UOp.new_buffer({dev}, {}, {}, {}).buffer",
                 b.0.nbytes() / self.dtype.itemsize().max(1),
@@ -270,8 +291,14 @@ impl KernelInfo {
             "KernelInfo(name={}, applied_opts={}, opts_to_apply={}, estimates={}, beam={}, optimized={}, kernel={})",
             py_str_repr(&self.name),
             py_tuple_repr(self.applied_opts.iter().map(Arg::repr)),
-            self.opts_to_apply.as_ref().map(|o| py_tuple_repr(o.iter().map(Arg::repr))).unwrap_or_else(|| "None".into()),
-            self.estimates.as_ref().map(Arg::repr).unwrap_or_else(|| "None".into()),
+            self.opts_to_apply
+                .as_ref()
+                .map(|o| py_tuple_repr(o.iter().map(Arg::repr)))
+                .unwrap_or_else(|| "None".into()),
+            self.estimates
+                .as_ref()
+                .map(Arg::repr)
+                .unwrap_or_else(|| "None".into()),
             self.beam,
             py_bool(self.optimized),
             py_bool(self.kernel)
@@ -319,14 +346,23 @@ impl ProgramInfo {
                 if let Some(idx) = idx {
                     let buf = idx.src()[0].buf_uop();
                     if buf.op() == Ops::PARAM {
-                        (if u.op() == Ops::STORE { &mut outs } else { &mut ins }).push(buf.arg().as_param().slot);
+                        (if u.op() == Ops::STORE {
+                            &mut outs
+                        } else {
+                            &mut ins
+                        })
+                        .push(buf.arg().as_param().slot);
                     }
                 }
             }
             if u.op() == Ops::SPECIAL {
                 let a = u.arg().as_str();
                 let d: usize = a[a.len() - 1..].parse().expect("a SPECIAL dim");
-                (if a.starts_with('l') { &mut local_size } else { &mut global_size })[d] = u.src()[0].ssimplify();
+                (if a.starts_with('l') {
+                    &mut local_size
+                } else {
+                    &mut global_size
+                })[d] = u.src()[0].ssimplify();
             }
         }
         // if neither is inferred, default to all buffers
@@ -340,7 +376,15 @@ impl ProgramInfo {
             v
         };
         params.sort_by_key(|p| p.arg().as_param().slot);
-        ProgramInfo { global_size, local_size, params, globals: sorted(globals), outs: sorted(outs), ins: sorted(ins), target: target.clone() }
+        ProgramInfo {
+            global_size,
+            local_size,
+            params,
+            globals: sorted(globals),
+            outs: sorted(outs),
+            ins: sorted(ins),
+            target: target.clone(),
+        }
     }
 }
 
@@ -389,11 +433,14 @@ pub struct NativeInfo {
     pub fmt: bool,
 }
 
+/// `CallInfo.grad_fxn`: the gradients of a call's sources from (the gradient of its output, the call).
+pub type GradFxn = Rc<dyn Fn(&UOp, &UOp) -> Vec<Option<UOp>>>;
+
 /// `CallInfo`. `grad_fxn` is a Rust closure; it takes part in equality by identity like the
 /// Python function object.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CallInfo {
-    pub grad_fxn: Option<Rc<dyn Fn(&UOp, &UOp) -> Vec<Option<UOp>>>>,
+    pub grad_fxn: Option<GradFxn>,
     pub name: Option<Rc<str>>,
     pub precompile: bool,
     pub precompile_backward: bool,
@@ -403,23 +450,28 @@ pub struct CallInfo {
 
 impl CallInfo {
     fn grad_id(&self) -> Option<usize> {
-        self.grad_fxn.as_ref().map(|f| Rc::as_ptr(f) as *const () as usize)
+        self.grad_fxn
+            .as_ref()
+            .map(|f| Rc::as_ptr(f) as *const () as usize)
     }
     pub fn repr(&self) -> String {
         format!(
             "CallInfo({}, {}, {}, {}, {}, {})",
-            self.grad_id().map(|x| x.to_string()).unwrap_or_else(|| "None".into()),
-            self.name.as_ref().map(|n| py_str_repr(n)).unwrap_or_else(|| "None".into()),
+            self.grad_id()
+                .map(|x| x.to_string())
+                .unwrap_or_else(|| "None".into()),
+            self.name
+                .as_ref()
+                .map(|n| py_str_repr(n))
+                .unwrap_or_else(|| "None".into()),
             py_bool(self.precompile),
             py_bool(self.precompile_backward),
             py_bool(self.inline),
-            self.hcq.as_ref().map(Arg::repr).unwrap_or_else(|| "None".into())
+            self.hcq
+                .as_ref()
+                .map(Arg::repr)
+                .unwrap_or_else(|| "None".into())
         )
-    }
-}
-impl Default for CallInfo {
-    fn default() -> Self {
-        CallInfo { grad_fxn: None, name: None, precompile: false, precompile_backward: false, inline: false, hcq: None }
     }
 }
 impl PartialEq for CallInfo {
@@ -435,7 +487,15 @@ impl PartialEq for CallInfo {
 impl Eq for CallInfo {}
 impl Hash for CallInfo {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        (self.grad_id(), &self.name, self.precompile, self.precompile_backward, self.inline, &self.hcq).hash(h)
+        (
+            self.grad_id(),
+            &self.name,
+            self.precompile,
+            self.precompile_backward,
+            self.inline,
+            &self.hcq,
+        )
+            .hash(h)
     }
 }
 impl fmt::Debug for CallInfo {
@@ -528,7 +588,11 @@ impl Arg {
         }
     }
     pub fn as_const(&self) -> Option<Const> {
-        if let Arg::Const(c) = self { Some(*c) } else { None }
+        if let Arg::Const(c) = self {
+            Some(*c)
+        } else {
+            None
+        }
     }
     pub fn as_ops(&self) -> Ops {
         match self {
@@ -539,7 +603,13 @@ impl Arg {
     /// The object arg of type `T`.
     pub fn as_obj<T: 'static>(&self) -> &T {
         match self {
-            Arg::Obj(o) => o.as_any().downcast_ref::<T>().unwrap_or_else(|| panic!("arg {} is not a {}", self.repr(), std::any::type_name::<T>())),
+            Arg::Obj(o) => o.as_any().downcast_ref::<T>().unwrap_or_else(|| {
+                panic!(
+                    "arg {} is not a {}",
+                    self.repr(),
+                    std::any::type_name::<T>()
+                )
+            }),
             _ => panic!("arg {} is not an object", self.repr()),
         }
     }
@@ -564,7 +634,10 @@ impl Arg {
     /// The `BufferizeOpts` of a STAGE.
     pub fn as_bufferize(&self) -> &crate::tiny::codegen::indexing::BufferizeOpts {
         match self {
-            Arg::Obj(o) => o.as_any().downcast_ref().unwrap_or_else(|| panic!("not a BufferizeOpts: {}", self.repr())),
+            Arg::Obj(o) => o
+                .as_any()
+                .downcast_ref()
+                .unwrap_or_else(|| panic!("not a BufferizeOpts: {}", self.repr())),
             _ => panic!("not a BufferizeOpts: {}", self.repr()),
         }
     }
@@ -602,7 +675,9 @@ impl Arg {
     pub fn py_eq(&self, o: &Arg) -> bool {
         match (self, o) {
             (Arg::Const(a), Arg::Const(b)) => a.py_eq(*b),
-            (Arg::Tuple(a), Arg::Tuple(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.py_eq(y)),
+            (Arg::Tuple(a), Arg::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.py_eq(y))
+            }
             _ => self == o,
         }
     }
@@ -735,7 +810,11 @@ pub fn py_tuple_repr(items: impl IntoIterator<Item = String>) -> String {
 
 /// Python `repr(str)`.
 pub fn py_str_repr(s: &str) -> String {
-    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let q = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::with_capacity(s.len() + 2);
     out.push(q);
     for c in s.chars() {
@@ -748,7 +827,9 @@ pub fn py_str_repr(s: &str) -> String {
                 out.push('\\');
                 out.push(c)
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
             c => out.push(c),
         }
     }
@@ -757,7 +838,11 @@ pub fn py_str_repr(s: &str) -> String {
 }
 
 pub fn py_bytes_repr(b: &[u8]) -> String {
-    let q = if b.contains(&b'\'') && !b.contains(&b'"') { '"' } else { '\'' };
+    let q = if b.contains(&b'\'') && !b.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = format!("b{q}");
     for &c in b {
         match c {
@@ -789,7 +874,11 @@ pub enum Sint {
 
 impl Sint {
     pub fn as_int(&self) -> Option<i128> {
-        if let Sint::Int(i) = self { Some(*i) } else { None }
+        if let Sint::Int(i) = self {
+            Some(*i)
+        } else {
+            None
+        }
     }
     pub fn to_uop(&self, dtype: DType) -> UOp {
         match self {
@@ -840,14 +929,14 @@ pub fn sint_prod(x: &[Sint]) -> Sint {
 pub fn sint_mul(a: &Sint, b: &Sint) -> Sint {
     match (a, b) {
         (Sint::Int(x), Sint::Int(y)) => Sint::Int(x * y),
-        _ => Sint::UOp(sint_uop(a).mul(&sint_uop(b))),
+        _ => Sint::UOp(sint_uop(a).mul(sint_uop(b))),
     }
 }
 
 pub fn sint_add(a: &Sint, b: &Sint) -> Sint {
     match (a, b) {
         (Sint::Int(x), Sint::Int(y)) => Sint::Int(x + y),
-        _ => Sint::UOp(sint_uop(a).add(&sint_uop(b))),
+        _ => Sint::UOp(sint_uop(a).add(sint_uop(b))),
     }
 }
 
@@ -862,7 +951,7 @@ pub fn sint_neg(a: &Sint) -> Sint {
 pub fn sint_sub(a: &Sint, b: &Sint) -> Sint {
     match (a, b) {
         (Sint::Int(x), Sint::Int(y)) => Sint::Int(x - y),
-        (Sint::UOp(x), y) => Sint::UOp(x.sub(&sint_uop(y))),
+        (Sint::UOp(x), y) => Sint::UOp(x.sub(sint_uop(y))),
         (Sint::Int(x), Sint::UOp(y)) => Sint::UOp(y.sub_rev(*x)),
     }
 }
@@ -871,7 +960,7 @@ pub fn sint_sub(a: &Sint, b: &Sint) -> Sint {
 pub fn sint_floordiv(a: &Sint, b: &Sint) -> Sint {
     match (a, b) {
         (Sint::Int(x), Sint::Int(y)) => Sint::Int(floordiv(*x, *y)),
-        (Sint::UOp(x), y) => Sint::UOp(x.floordiv(&sint_uop(y))),
+        (Sint::UOp(x), y) => Sint::UOp(x.floordiv(sint_uop(y))),
         (Sint::Int(x), Sint::UOp(y)) => Sint::UOp(y.floordiv_rev(*x)),
     }
 }
@@ -885,7 +974,12 @@ pub fn broadcast_axes(src_shape: &[Sint], out_shape: &[Sint]) -> Vec<usize> {
     let mut ret: Vec<usize> = (0..nleft).collect();
     for (i, s) in src_shape.iter().enumerate() {
         // `s == 1` is identity for a UOp, never true
-        if *s == Sint::Int(1) && resolve(&sint_cmp(Ops::CMPNE, &out_shape[nleft + i], &Sint::Int(1)), true) {
+        if *s == Sint::Int(1)
+            && resolve(
+                &sint_cmp(Ops::CMPNE, &out_shape[nleft + i], &Sint::Int(1)),
+                true,
+            )
+        {
             ret.push(nleft + i);
         }
     }
@@ -930,7 +1024,11 @@ pub fn resolve(x: &SBool, default: bool) -> bool {
             assert_eq!(u.dtype(), DType::Bool, "UOp in resolve must be bool");
             let sx = u.simplify();
             let (lo, hi) = sx.min_max();
-            if lo.strict_eq(hi) { lo.truthy() } else { default }
+            if lo.strict_eq(hi) {
+                lo.truthy()
+            } else {
+                default
+            }
         }
     }
 }
@@ -997,7 +1095,12 @@ thread_local! {
 
 impl Drop for UOpNode {
     fn drop(&mut self) {
-        let key = UKey { op: self.op, src: self.src.iter().map(UOp::addr).collect(), arg: self.arg.clone(), ty: self.arg.py_type() };
+        let key = UKey {
+            op: self.op,
+            src: self.src.iter().map(UOp::addr).collect(),
+            arg: self.arg.clone(),
+            ty: self.arg.py_type(),
+        };
         let _ = UCACHE.try_with(|c| {
             if let Ok(mut m) = c.try_borrow_mut()
                 && m.get(&key).is_some_and(|w| w.strong_count() == 0)
@@ -1046,7 +1149,12 @@ fn recursive<T: Clone>(x: &UOp, cell: fn(&Caches) -> &OnceCell<T>, compute: fn(&
             stack.pop();
             continue;
         }
-        let missing: Vec<UOp> = node.src().iter().filter(|s| cell(&s.0.c).get().is_none()).cloned().collect();
+        let missing: Vec<UOp> = node
+            .src()
+            .iter()
+            .filter(|s| cell(&s.0.c).get().is_none())
+            .cloned()
+            .collect();
         if missing.is_empty() {
             let v = compute(&node);
             let _ = cell(&node.0.c).set(v);
@@ -1063,7 +1171,11 @@ fn recursive<T: Clone>(x: &UOp, cell: fn(&Caches) -> &OnceCell<T>, compute: fn(&
 
 pub fn promo_dtype(src: &[UOp]) -> DType {
     let dts: Vec<DType> = src.iter().map(UOp::dtype).collect();
-    if helpers::all_same(&dts) { dts[0] } else { least_upper_dtype(&dts) }
+    if helpers::all_same(&dts) {
+        dts[0]
+    } else {
+        least_upper_dtype(&dts)
+    }
 }
 
 /// `dtype_from_uop`: the dtype production rules, total over all Ops.
@@ -1076,9 +1188,8 @@ pub fn dtype_from_uop(op: Ops, src: &[UOp], arg: &Arg) -> DType {
         return promo_dtype(src);
     }
     match op {
-        STORE | LINEAR | SINK | PROGRAM | SOURCE | BACKEDGE | BARRIER | IF | ENDIF | NOOP | REWRITE_ERROR | PYLITERAL => {
-            DType::Void
-        }
+        STORE | LINEAR | SINK | PROGRAM | SOURCE | BACKEDGE | BARRIER | IF | ENDIF | NOOP
+        | REWRITE_ERROR | PYLITERAL => DType::Void,
         CALL | NATIVE => src[0].dtype(),
         INDEX => {
             let b = &src[0];
@@ -1089,7 +1200,11 @@ pub fn dtype_from_uop(op: Ops, src: &[UOp], arg: &Arg) -> DType {
         }
         CMPLT | CMPNE | CMPEQ => DType::Bool,
         SIN | LOG2 | EXP2 | SQRT | RECIP => {
-            if src[0].base().is_invalid() { DType::Bool } else { least_upper_float(src[0].dtype()) }
+            if src[0].base().is_invalid() {
+                DType::Bool
+            } else {
+                least_upper_float(src[0].dtype())
+            }
         }
         WHERE => {
             if src[0].dtype() != DType::Bool {
@@ -1108,8 +1223,14 @@ pub fn dtype_from_uop(op: Ops, src: &[UOp], arg: &Arg) -> DType {
         GETADDR | THREEFRY => DType::U64,
         FDIV => least_upper_float(promo_dtype(src)),
         SHL | SHR => {
-            if !src.iter().all(|x| dtypes::is_int(x.dtype()) || x.base().is_invalid()) {
-                panic!("shift operands must be int, got {:?}", src.iter().map(UOp::dtype).collect::<Vec<_>>());
+            if !src
+                .iter()
+                .all(|x| dtypes::is_int(x.dtype()) || x.base().is_invalid())
+            {
+                panic!(
+                    "shift operands must be int, got {:?}",
+                    src.iter().map(UOp::dtype).collect::<Vec<_>>()
+                );
             }
             src[0].dtype()
         }
@@ -1138,7 +1259,11 @@ pub fn align_left(shapes: &[Shape]) -> Vec<Vec<Sint>> {
     let max_dim = shapes.iter().map(|s| s.len()).max().unwrap_or(0);
     shapes
         .iter()
-        .map(|s| std::iter::repeat_n(Sint::Int(1), max_dim - s.len()).chain(s.iter().cloned()).collect())
+        .map(|s| {
+            std::iter::repeat_n(Sint::Int(1), max_dim - s.len())
+                .chain(s.iter().cloned())
+                .collect()
+        })
         .collect()
 }
 
@@ -1151,9 +1276,16 @@ pub fn broadcast_shape(shapes: &[Shape]) -> Shape {
     let ndim = aligned[0].len();
     let mut ret = Vec::with_capacity(ndim);
     for d in 0..ndim {
-        let rest = helpers::dedup(aligned.iter().map(|s| s[d].clone()).filter(|s| !matches!(s, Sint::Int(1))));
+        let rest = helpers::dedup(
+            aligned
+                .iter()
+                .map(|s| s[d].clone())
+                .filter(|s| !matches!(s, Sint::Int(1))),
+        );
         if rest.len() > 1 {
-            panic!("IndexError: shape mismatch: objects cannot be broadcast to a single shape {shapes:?}");
+            panic!(
+                "IndexError: shape mismatch: objects cannot be broadcast to a single shape {shapes:?}"
+            );
         }
         ret.push(rest.into_iter().next().unwrap_or(Sint::Int(1)));
     }
@@ -1170,7 +1302,10 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
     }
     if group::BROADCASTABLE.contains(op) {
         let input_shapes: Vec<Option<Shape>> = src.iter().map(UOp::shape_opt).collect();
-        assert!(!src.is_empty() && input_shapes.iter().all(Option::is_some), "None input shape not supported for {op}");
+        assert!(
+            !src.is_empty() && input_shapes.iter().all(Option::is_some),
+            "None input shape not supported for {op}"
+        );
         let input_shapes: Vec<Shape> = input_shapes.into_iter().map(Option::unwrap).collect();
         if helpers::DISALLOW_BROADCAST.on() && !helpers::all_same(&input_shapes) {
             panic!("shape mismatch at {op}: {input_shapes:?}");
@@ -1178,9 +1313,17 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
         return Some(broadcast_shape(&input_shapes));
     }
     match op {
-        IF | BARRIER | SINK | REWRITE_ERROR | ENDIF | BACKEDGE | LINEAR | PROGRAM | SOURCE => return None,
+        IF | BARRIER | SINK | REWRITE_ERROR | ENDIF | BACKEDGE | LINEAR | PROGRAM | SOURCE => {
+            return None;
+        }
         RESHAPE if src[0].op() == NOOP => return Some(u.marg().as_shape().into()),
-        NOOP => return if src.is_empty() { None } else { src[0].shape_opt() },
+        NOOP => {
+            return if src.is_empty() {
+                None
+            } else {
+                src[0].shape_opt()
+            };
+        }
         INDEX => {
             let mut shp: Vec<Sint> = vec![];
             for s in &src[1..] {
@@ -1200,7 +1343,9 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
         }
         CONST | GETADDR | RANGE | SPECIAL => return Some(Rc::new([])),
         BINARY => {
-            let Arg::Bytes(b) = u.arg() else { panic!("BINARY arg must be bytes") };
+            let Arg::Bytes(b) = u.arg() else {
+                panic!("BINARY arg must be bytes")
+            };
             return Some(Rc::new([Sint::Int(b.len() as i128)]));
         }
         BUFFER | ALLOC | EXTERN | PARAM | REFPARAM => {
@@ -1213,7 +1358,10 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
         }
         PYLITERAL => return None,
         STAGE => {
-            let mut shp: Vec<Sint> = src[1..].iter().map(|r| Sint::Int(r.vmax().as_int() + 1)).collect();
+            let mut shp: Vec<Sint> = src[1..]
+                .iter()
+                .map(|r| Sint::Int(r.vmax().as_int() + 1))
+                .collect();
             shp.extend(src[0].shape().iter().cloned());
             return Some(shp.into());
         }
@@ -1225,15 +1373,23 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
             w.push(c[c.len() - 1].clone());
             return Some(w.into());
         }
-        MSTACK | MSELECT | DETACH | CONTIGUOUS_BACKWARD | AFTER | LOAD | COPY | ALLREDUCE | STORE | END | CALL | NATIVE => {
+        MSTACK | MSELECT | DETACH | CONTIGUOUS_BACKWARD | AFTER | LOAD | COPY | ALLREDUCE
+        | STORE | END | CALL | NATIVE => {
             return src[0].shape_opt();
         }
         BITCAST => {
             let ps = src[0].shape_opt()?;
-            let (output_sz, input_sz) = (u.dtype().itemsize() as i128, src[0].dtype().itemsize() as i128);
+            let (output_sz, input_sz) = (
+                u.dtype().itemsize() as i128,
+                src[0].dtype().itemsize() as i128,
+            );
             if output_sz != input_sz {
                 let last = ps.last();
-                if ps.is_empty() || last.and_then(Sint::as_int).is_some_and(|l| (l * input_sz) % output_sz != 0) {
+                if ps.is_empty()
+                    || last
+                        .and_then(Sint::as_int)
+                        .is_some_and(|l| (l * input_sz) % output_sz != 0)
+                {
                     panic!("unsupported size in bitcast");
                 }
                 let mut v = ps[..ps.len() - 1].to_vec();
@@ -1249,13 +1405,19 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
         _ => {}
     }
     if group::SHAPE_CHANGING.contains(op) {
-        let ps = src[0]
-            .shape_opt()
-            .unwrap_or_else(|| panic!("movement op {op} requires shape, {} doesn't have one", src[0].op()));
+        let ps = src[0].shape_opt().unwrap_or_else(|| {
+            panic!(
+                "movement op {op} requires shape, {} doesn't have one",
+                src[0].op()
+            )
+        });
         return Some(match op {
             RESHAPE => {
                 let marg = u.marg().as_shape();
-                if !marg.iter().all(|x| !sbool_eval(&sint_cmp(CMPLT, x, &Sint::Int(0)))) {
+                if !marg
+                    .iter()
+                    .all(|x| !sbool_eval(&sint_cmp(CMPLT, x, &Sint::Int(0))))
+                {
                     panic!("ValueError: shape can't contain negative numbers {marg:?}");
                 }
                 if resolve(&sint_cmp(CMPNE, &sint_prod(&ps), &sint_prod(&marg)), false) {
@@ -1281,8 +1443,8 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
                 let m = u.marg().as_pairs();
                 let ok = ps.len() == m.len()
                     && ps.iter().zip(m.iter()).all(|(s, (o, sz))| {
-                        resolve(&sint_cmp(CMPLT, sz, &Sint::Int(0)), false) == false
-                            && resolve(&sint_cmp(CMPLT, o, &Sint::Int(0)), false) == false
+                        !resolve(&sint_cmp(CMPLT, sz, &Sint::Int(0)), false)
+                            && !resolve(&sint_cmp(CMPLT, o, &Sint::Int(0)), false)
                             && !resolve(&sint_cmp(CMPLT, sz, &sint_add(o, s)), false)
                     });
                 if !ok {
@@ -1294,8 +1456,8 @@ fn compute_shape(u: &UOp) -> Option<Shape> {
                 let m = u.marg().as_pairs();
                 let ok = ps.len() == m.len()
                     && ps.iter().zip(m.iter()).all(|(s, (o, sz))| {
-                        resolve(&sint_cmp(CMPLT, o, &Sint::Int(0)), false) == false
-                            && resolve(&sint_cmp(CMPLT, sz, &Sint::Int(0)), false) == false
+                        !resolve(&sint_cmp(CMPLT, o, &Sint::Int(0)), false)
+                            && !resolve(&sint_cmp(CMPLT, sz, &Sint::Int(0)), false)
                             && !resolve(&sint_cmp(CMPLT, s, &sint_add(o, sz)), false)
                     });
                 if !ok {
@@ -1341,7 +1503,10 @@ impl MArg {
         }
     }
     pub fn as_ints(&self) -> Vec<i128> {
-        self.as_shape().iter().map(|s| s.as_int().expect("marg must be concrete")).collect()
+        self.as_shape()
+            .iter()
+            .map(|s| s.as_int().expect("marg must be concrete"))
+            .collect()
     }
     pub fn as_pairs(&self) -> Vec<(Sint, Sint)> {
         match self {
@@ -1366,7 +1531,12 @@ fn range_start(op: Ops) -> Option<usize> {
 impl UOp {
     /// `UOp(op, src, arg)`: the one live node with this `(op, src, arg)`.
     pub fn new(op: Ops, src: Vec<UOp>, arg: Arg) -> UOp {
-        let key = UKey { op, src: src.iter().map(UOp::addr).collect(), ty: arg.py_type(), arg };
+        let key = UKey {
+            op,
+            src: src.iter().map(UOp::addr).collect(),
+            ty: arg.py_type(),
+            arg,
+        };
         UCACHE.with(|c| {
             let mut m = c.borrow_mut();
             if let Some(w) = m.get(&key)
@@ -1374,7 +1544,12 @@ impl UOp {
             {
                 return UOp(rc);
             }
-            let node = Rc::new(UOpNode { op, src, arg: key.arg.clone(), c: Caches::default() });
+            let node = Rc::new(UOpNode {
+                op,
+                src,
+                arg: key.arg.clone(),
+                c: Caches::default(),
+            });
             m.insert(key, Rc::downgrade(&node));
             UOp(node)
         })
@@ -1402,7 +1577,11 @@ impl UOp {
             return v.clone().downcast::<T>().expect("cached property type");
         }
         let v: Rc<T> = Rc::new(f(self));
-        self.0.c.ext.borrow_mut().push((name, v.clone() as Rc<dyn Any>));
+        self.0
+            .c
+            .ext
+            .borrow_mut()
+            .push((name, v.clone() as Rc<dyn Any>));
         v
     }
 
@@ -1432,7 +1611,11 @@ impl UOp {
     }
 
     pub fn dtype(&self) -> DType {
-        recursive(self, |c| &c.dtype, |u| dtype_from_uop(u.op(), u.src(), u.arg()))
+        recursive(
+            self,
+            |c| &c.dtype,
+            |u| dtype_from_uop(u.op(), u.src(), u.arg()),
+        )
     }
 
     /// `val`: the value of a CONST (or a CAST of one).
@@ -1440,7 +1623,11 @@ impl UOp {
         if self.op() == Ops::CONST {
             return self.arg().as_const().unwrap();
         }
-        assert!(self.op() == Ops::CAST && self.src()[0].op() == Ops::CONST, "val is only for consts, got {}", self.op());
+        assert!(
+            self.op() == Ops::CAST && self.src()[0].op() == Ops::CONST,
+            "val is only for consts, got {}",
+            self.op()
+        );
         self.src()[0].val()
     }
     pub fn is_invalid(&self) -> bool {
@@ -1449,29 +1636,50 @@ impl UOp {
 
     /// `key`: sha256 over `str((op, dtype, arg))` and the srcs' keys.
     pub fn key(&self) -> [u8; 32] {
-        recursive(self, |c| &c.key, |u| {
-            let mut data = format!("({}, {}, {})", u.op(), u.dtype(), u.arg().repr()).into_bytes();
-            for s in u.src() {
-                data.extend_from_slice(&s.key());
-            }
-            sha256(&data)
-        })
+        recursive(
+            self,
+            |c| &c.key,
+            |u| {
+                let mut data =
+                    format!("({}, {}, {})", u.op(), u.dtype(), u.arg().repr()).into_bytes();
+                for s in u.src() {
+                    data.extend_from_slice(&s.key());
+                }
+                sha256(&data)
+            },
+        )
     }
 
     pub fn argstr(&self) -> String {
         if self.op() == Ops::REDUCE {
-            return format!("({})", self.arg().as_tuple().iter().map(|a| a.repr()).collect::<Vec<_>>().join(", "));
+            return format!(
+                "({})",
+                self.arg()
+                    .as_tuple()
+                    .iter()
+                    .map(|a| a.repr())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         self.arg().repr()
     }
 
     /// `src_without_body`: a CALL's body is not one of its srcs for traversal.
     pub fn src_without_body(&self) -> &[UOp] {
-        if self.op() == Ops::CALL { &self.src()[1..] } else { self.src() }
+        if self.op() == Ops::CALL {
+            &self.src()[1..]
+        } else {
+            self.src()
+        }
     }
 
     /// `toposort(gate, enter_calls)`.
-    pub fn toposort_gated(&self, gate: Option<&dyn Fn(&UOp) -> bool>, enter_calls: bool) -> Vec<UOp> {
+    pub fn toposort_gated(
+        &self,
+        gate: Option<&dyn Fn(&UOp) -> bool>,
+        enter_calls: bool,
+    ) -> Vec<UOp> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         let mut stack = vec![(self.clone(), false)];
@@ -1482,7 +1690,11 @@ impl UOp {
             if !visited {
                 if gate.is_none_or(|g| g(&node)) {
                     stack.push((node.clone(), true));
-                    let srcs = if enter_calls { node.src() } else { node.src_without_body() };
+                    let srcs = if enter_calls {
+                        node.src()
+                    } else {
+                        node.src_without_body()
+                    };
                     for s in srcs.iter().rev() {
                         stack.push((s.clone(), false));
                     }
@@ -1516,16 +1728,31 @@ impl UOp {
     /// isel and packing replace PARAMs.
     pub fn kernel_params(&self) -> Vec<UOp> {
         let pi = self.arg().as_obj::<ProgramInfo>();
-        let mut params: Vec<UOp> = self.src()[1].src().iter().filter(|u| pi.params.contains(u)).cloned().collect();
-        let slots: std::collections::HashSet<i128> = params.iter().map(|u| u.arg().as_param().slot).collect();
-        params.extend(pi.params.iter().filter(|p| !slots.contains(&p.arg().as_param().slot)).cloned());
+        let mut params: Vec<UOp> = self.src()[1]
+            .src()
+            .iter()
+            .filter(|u| pi.params.contains(u))
+            .cloned()
+            .collect();
+        let slots: std::collections::HashSet<i128> =
+            params.iter().map(|u| u.arg().as_param().slot).collect();
+        params.extend(
+            pi.params
+                .iter()
+                .filter(|p| !slots.contains(&p.arg().as_param().slot))
+                .cloned(),
+        );
         // Python's sorted is stable, as sort_by_key is
         params.sort_by_key(|p| p.arg().as_param().slot);
         params
     }
 
     pub fn src_ops(&self) -> OpSet {
-        *self.0.c.src_ops.get_or_init(|| OpSet::of(&self.src().iter().map(UOp::op).collect::<Vec<_>>()))
+        *self
+            .0
+            .c
+            .src_ops
+            .get_or_init(|| OpSet::of(&self.src().iter().map(UOp::op).collect::<Vec<_>>()))
     }
 
     // *** shape ***
@@ -1534,7 +1761,8 @@ impl UOp {
         recursive(self, |c| &c.shape, compute_shape)
     }
     pub fn shape(&self) -> Shape {
-        self.shape_opt().unwrap_or_else(|| panic!("shape requested, but {} doesn't have a shape", self.op()))
+        self.shape_opt()
+            .unwrap_or_else(|| panic!("shape requested, but {} doesn't have a shape", self.op()))
     }
     pub fn ndim(&self) -> usize {
         self.shape().len()
@@ -1544,7 +1772,11 @@ impl UOp {
 
     pub fn ended_ranges(&self) -> Vec<UOp> {
         match self.op() {
-            Ops::END => self.src()[1..].iter().filter(|r| r.op() == Ops::RANGE).cloned().collect(),
+            Ops::END => self.src()[1..]
+                .iter()
+                .filter(|r| r.op() == Ops::RANGE)
+                .cloned()
+                .collect(),
             Ops::BACKEDGE => self.src()[1..2].to_vec(),
             Ops::AFTER => self.src()[1..].iter().flat_map(UOp::ended_ranges).collect(),
             Ops::BARRIER => self.src().iter().flat_map(UOp::ended_ranges).collect(),
@@ -1585,11 +1817,21 @@ impl UOp {
         r.to_vec()
     }
     pub fn axis_id(&self) -> Vec<i128> {
-        assert_eq!(self.op(), Ops::RANGE, "axis_id is only for RANGE, not {}", self.op());
+        assert_eq!(
+            self.op(),
+            Ops::RANGE,
+            "axis_id is only for RANGE, not {}",
+            self.op()
+        );
         self.arg().as_tuple()[1..].iter().map(Arg::as_int).collect()
     }
     pub fn axis_type(&self) -> AxisType {
-        assert_eq!(self.op(), Ops::RANGE, "axis_type is only for RANGE, not {}", self.op());
+        assert_eq!(
+            self.op(),
+            Ops::RANGE,
+            "axis_type is only for RANGE, not {}",
+            self.op()
+        );
         match self.arg().as_tuple()[0] {
             Arg::Axis(a) => a,
             ref other => panic!("bad RANGE arg {}", other.repr()),
@@ -1606,11 +1848,18 @@ impl UOp {
         u
     }
     pub fn unsharded_base(&self) -> UOp {
-        if self.op() == Ops::UNSHARD { self.src()[0].base() } else { self.base() }
+        if self.op() == Ops::UNSHARD {
+            self.src()[0].base()
+        } else {
+            self.base()
+        }
     }
     pub fn storage_base(&self) -> UOp {
         let mut u = self.clone();
-        while group::MOVEMENT.with(&[Ops::DETACH, Ops::BITCAST, Ops::AFTER, Ops::UNSHARD]).contains(u.op()) {
+        while group::MOVEMENT
+            .with(&[Ops::DETACH, Ops::BITCAST, Ops::AFTER, Ops::UNSHARD])
+            .contains(u.op())
+        {
             u = u.src()[0].clone();
         }
         u
@@ -1622,7 +1871,13 @@ impl UOp {
             Ops::STACK => self
                 .src()
                 .iter()
-                .map(|s| if s.op() == Ops::CONST { Sint::Int(s.val().as_int()) } else { s.ssimplify() })
+                .map(|s| {
+                    if s.op() == Ops::CONST {
+                        Sint::Int(s.val().as_int())
+                    } else {
+                        s.ssimplify()
+                    }
+                })
                 .collect(),
             _ => vec![self.ssimplify()],
         }
@@ -1630,9 +1885,13 @@ impl UOp {
     pub fn marg(&self) -> MArg {
         match self.op() {
             Ops::RESHAPE | Ops::EXPAND | Ops::PERMUTE => MArg::Shape(self.src()[1].as_shape()),
-            Ops::PAD | Ops::SHRINK => {
-                MArg::Pairs(self.src()[1].as_shape().into_iter().zip(self.src()[2].as_shape()).collect())
-            }
+            Ops::PAD | Ops::SHRINK => MArg::Pairs(
+                self.src()[1]
+                    .as_shape()
+                    .into_iter()
+                    .zip(self.src()[2].as_shape())
+                    .collect(),
+            ),
             op => panic!("{op} is not a MovementOp"),
         }
     }
@@ -1640,68 +1899,87 @@ impl UOp {
     // *** device and address space ***
 
     pub fn device(&self) -> Option<Device> {
-        recursive(self, |c| &c.device, |u| {
-            let a = u.arg();
-            match u.op() {
-                Ops::PARAM | Ops::BUFFER | Ops::ALLOC | Ops::EXTERN => a.as_param().device.clone(),
-                Ops::STAGE => {
-                    if a.is_none() {
-                        u.src()[0].device()
-                    } else {
-                        a.as_bufferize().device.clone()
+        recursive(
+            self,
+            |c| &c.device,
+            |u| {
+                let a = u.arg();
+                match u.op() {
+                    Ops::PARAM | Ops::BUFFER | Ops::ALLOC | Ops::EXTERN => {
+                        a.as_param().device.clone()
                     }
+                    Ops::STAGE => {
+                        if a.is_none() {
+                            u.src()[0].device()
+                        } else {
+                            a.as_bufferize().device.clone()
+                        }
+                    }
+                    Ops::AFTER => u.src()[0].device(),
+                    Ops::MSELECT => match u.src()[0].device() {
+                        Some(Device::Multi(v)) => Some(Device::One(v[a.as_int() as usize].clone())),
+                        d => panic!("mselect must be on tuple device, getting {d:?}"),
+                    },
+                    Ops::MSTACK => Some(Device::Multi(
+                        u.src()
+                            .iter()
+                            .map(|x| match x.device() {
+                                Some(Device::One(s)) => s,
+                                d => panic!("MSTACK src device {d:?}"),
+                            })
+                            .collect(),
+                    )),
+                    Ops::COPY => match a {
+                        Arg::Device(d) => Some(d.clone()),
+                        Arg::Str(s) => Some(Device::One(s.clone())),
+                        _ => None,
+                    },
+                    Ops::ALLREDUCE => match &a.as_tuple()[1] {
+                        Arg::Device(d) => Some(d.clone()),
+                        Arg::Str(s) => Some(Device::One(s.clone())),
+                        _ => None,
+                    },
+                    Ops::CALL if u.src()[0].op() == Ops::STORE => u.src()[2].device(),
+                    _ => u.src().iter().find_map(UOp::device),
                 }
-                Ops::AFTER => u.src()[0].device(),
-                Ops::MSELECT => match u.src()[0].device() {
-                    Some(Device::Multi(v)) => Some(Device::One(v[a.as_int() as usize].clone())),
-                    d => panic!("mselect must be on tuple device, getting {d:?}"),
-                },
-                Ops::MSTACK => Some(Device::Multi(
-                    u.src()
-                        .iter()
-                        .map(|x| match x.device() {
-                            Some(Device::One(s)) => s,
-                            d => panic!("MSTACK src device {d:?}"),
-                        })
-                        .collect(),
-                )),
-                Ops::COPY => match a {
-                    Arg::Device(d) => Some(d.clone()),
-                    Arg::Str(s) => Some(Device::One(s.clone())),
-                    _ => None,
-                },
-                Ops::ALLREDUCE => match &a.as_tuple()[1] {
-                    Arg::Device(d) => Some(d.clone()),
-                    Arg::Str(s) => Some(Device::One(s.clone())),
-                    _ => None,
-                },
-                Ops::CALL if u.src()[0].op() == Ops::STORE => u.src()[2].device(),
-                _ => u.src().iter().find_map(UOp::device),
-            }
-        })
+            },
+        )
     }
     pub fn is_virtual(&self) -> bool {
         self.device().is_none() || dtypes::WEAKS.contains(&self.dtype())
     }
     pub fn addrspace(&self) -> Option<AddrSpace> {
-        recursive(self, |c| &c.addrspace, |u| {
-            use Ops::*;
-            if u.dtype() == DType::Void {
-                return Some(AddrSpace::Alu);
-            }
-            match u.op() {
-                PARAM | REFPARAM | BUFFER | ALLOC | EXTERN => Some(u.arg().as_param().addrspace),
-                SPECIAL | RANGE | CONST | LOAD => Some(AddrSpace::Alu),
-                BINARY => Some(AddrSpace::Global),
-                INDEX | CAST | AFTER | REDUCE | MSTACK | MSELECT | END | UNSHARD => u.src()[0].addrspace(),
-                op if group::MOVEMENT.contains(op) => u.src()[0].addrspace(),
-                op if op == STACK || op == WMMA || group::ELEMENTWISE.contains(op) => {
-                    let ad: Vec<AddrSpace> = u.src().iter().filter_map(UOp::addrspace).collect();
-                    if ad.is_empty() || !helpers::all_same(&ad) { None } else { Some(ad[0]) }
+        recursive(
+            self,
+            |c| &c.addrspace,
+            |u| {
+                use Ops::*;
+                if u.dtype() == DType::Void {
+                    return Some(AddrSpace::Alu);
                 }
-                _ => None,
-            }
-        })
+                match u.op() {
+                    PARAM | REFPARAM | BUFFER | ALLOC | EXTERN => {
+                        Some(u.arg().as_param().addrspace)
+                    }
+                    SPECIAL | RANGE | CONST | LOAD => Some(AddrSpace::Alu),
+                    BINARY => Some(AddrSpace::Global),
+                    INDEX | CAST | AFTER | REDUCE | MSTACK | MSELECT | END | UNSHARD => {
+                        u.src()[0].addrspace()
+                    }
+                    op if group::MOVEMENT.contains(op) => u.src()[0].addrspace(),
+                    op if op == STACK || op == WMMA || group::ELEMENTWISE.contains(op) => {
+                        let ad: Vec<AddrSpace> =
+                            u.src().iter().filter_map(UOp::addrspace).collect();
+                        if ad.is_empty() || !helpers::all_same(&ad) {
+                            None
+                        } else {
+                            Some(ad[0])
+                        }
+                    }
+                    _ => None,
+                }
+            },
+        )
     }
     pub fn without_after(&self) -> UOp {
         let mut u = self.clone();
@@ -1715,20 +1993,30 @@ impl UOp {
             return self.src()[0].buf_uop().mselect(self.arg().as_int());
         }
         if self.op() == Ops::MSTACK {
-            return UOp::new(Ops::MSTACK, self.src().iter().map(UOp::buf_uop).collect(), Arg::None);
+            return UOp::new(
+                Ops::MSTACK,
+                self.src().iter().map(UOp::buf_uop).collect(),
+                Arg::None,
+            );
         }
         if self.base().op() == Ops::AFTER {
             return self.base().src()[0].buf_uop().base();
         }
         let mut s = self.clone();
-        while !s.src().is_empty() && !group::DEFINES.with(&[Ops::STAGE, Ops::MSTACK]).contains(s.op()) {
+        while !s.src().is_empty()
+            && !group::DEFINES
+                .with(&[Ops::STAGE, Ops::MSTACK])
+                .contains(s.op())
+        {
             s = s.src()[0].clone();
         }
         s
     }
     pub fn has_buffer_identity(&self, after_ok: bool) -> bool {
         match self.op() {
-            Ops::RESHAPE | Ops::UNSHARD | Ops::MSELECT => self.src()[0].has_buffer_identity(after_ok),
+            Ops::RESHAPE | Ops::UNSHARD | Ops::MSELECT => {
+                self.src()[0].has_buffer_identity(after_ok)
+            }
             Ops::AFTER if after_ok => self.src()[0].has_buffer_identity(after_ok),
             op => group::DEFINES.contains(op),
         }
@@ -1742,7 +2030,11 @@ impl UOp {
         p.name = Some(name.into());
         p.vmin_vmax = Some((min_val, max_val));
         p.addrspace = AddrSpace::Alu;
-        UOp::new(Ops::PARAM, vec![UOp::new(Ops::STACK, vec![], Arg::None)], p.into())
+        UOp::new(
+            Ops::PARAM,
+            vec![UOp::new(Ops::STACK, vec![], Arg::None)],
+            p.into(),
+        )
     }
     pub fn is_variable(&self) -> bool {
         matches!(self.op(), Ops::PARAM | Ops::EXTERN)
@@ -1759,12 +2051,21 @@ impl UOp {
         if self.op() == Ops::EXTERN {
             return format!("e{}", p.slot);
         }
-        p.name.as_ref().map(|n| n.to_string()).unwrap_or_else(|| format!("p{}", p.slot))
+        p.name
+            .as_ref()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| format!("p{}", p.slot))
     }
     pub fn bind(&self, val: Const) -> UOp {
-        assert!(self.op() == Ops::PARAM && self.is_variable() && !self.is_bound_var(), "need an unbound Variable");
+        assert!(
+            self.op() == Ops::PARAM && self.is_variable() && !self.is_bound_var(),
+            "need an unbound Variable"
+        );
         let (lo, hi) = self.min_max();
-        assert!(lo.py_le(val) && val.py_le(hi), "bind {val} not in range [{lo}, {hi}]");
+        assert!(
+            lo.py_le(val) && val.py_le(hi),
+            "bind {val} not in range [{lo}, {hi}]"
+        );
         let mut p = self.arg().as_param().clone();
         p.val = Some(val);
         self.with_arg(p.into())
@@ -1784,7 +2085,10 @@ impl UOp {
 
     /// `UOp.const(b, dtype)`: a bare CONST at the dtype its value derives, cast to `dtype`.
     pub fn konst(b: Const, dtype: Option<DType>) -> UOp {
-        let dtype = if dtype.is_none() || b == Const::Invalid { super::super::dtype::from_py(b) } else { dtype.unwrap() };
+        let dtype = match dtype {
+            Some(d) if b != Const::Invalid => d,
+            _ => super::super::dtype::from_py(b),
+        };
         UOp::new(Ops::CONST, vec![], Arg::Const(dtype.konst(b))).cast(dtype)
     }
     pub fn konst_int(i: i128) -> UOp {
@@ -1799,7 +2103,11 @@ impl UOp {
     }
     /// `ccast`: rebuild a CONST at the dtype, cast anything else.
     pub fn ccast(&self, dtype: DType) -> UOp {
-        if self.op() == Ops::CONST { UOp::konst(self.val(), Some(dtype)) } else { self.cast(dtype) }
+        if self.op() == Ops::CONST {
+            UOp::konst(self.val(), Some(dtype))
+        } else {
+            self.cast(dtype)
+        }
     }
     /// `commit_dtype`.
     pub fn commit_dtype(&self, default_int: Option<DType>) -> DType {
@@ -1823,9 +2131,24 @@ impl UOp {
     /// every lane but an Invalid to the promoted dtype.
     pub fn stack(srcs: Vec<UOp>) -> UOp {
         let s0 = srcs[0].shape();
-        assert!(srcs.iter().all(|t| t.shape() == s0), "all shapes must match for stack");
+        assert!(
+            srcs.iter().all(|t| t.shape() == s0),
+            "all shapes must match for stack"
+        );
         let dtype = dtype_from_uop(Ops::STACK, &srcs, &Arg::None);
-        UOp::new(Ops::STACK, srcs.into_iter().map(|u| if u.base().is_invalid() { u } else { u.ccast(dtype) }).collect(), Arg::None)
+        UOp::new(
+            Ops::STACK,
+            srcs.into_iter()
+                .map(|u| {
+                    if u.base().is_invalid() {
+                        u
+                    } else {
+                        u.ccast(dtype)
+                    }
+                })
+                .collect(),
+            Arg::None,
+        )
     }
     /// `MovementMixin.stack(*srcs, dim=dim)`: the STACK on a new leading axis, then that axis moved to `dim`.
     pub fn stack_dim(srcs: Vec<UOp>, dim: isize) -> UOp {
@@ -1841,7 +2164,8 @@ impl UOp {
         match b {
             ConstLike::C(c) => UOp::konst(*c, dtype),
             ConstLike::T(t) => {
-                let dtype = dtype.unwrap_or_else(|| super::super::dtype::from_py_list(&flat_consts(b)));
+                let dtype =
+                    dtype.unwrap_or_else(|| super::super::dtype::from_py_list(&flat_consts(b)));
                 UOp::stack(t.iter().map(|c| UOp::konst_v(c, Some(dtype))).collect())
             }
         }
@@ -1850,12 +2174,18 @@ impl UOp {
     pub fn const_like_v(&self, b: &ConstLike, dtype: Option<DType>) -> UOp {
         let ret = UOp::konst_v(b, Some(dtype.unwrap_or(self.dtype())));
         match self.shape_opt() {
-            Some(s) if !s.is_empty() && ret.shape_opt().as_deref() != Some(&s[..]) => ret.expand_to(&s),
+            Some(s) if !s.is_empty() && ret.shape_opt().as_deref() != Some(&s[..]) => {
+                ret.expand_to(&s)
+            }
             _ => ret,
         }
     }
     pub fn broadcast(&self, count: usize) -> UOp {
-        if count == 1 { self.clone() } else { UOp::new(Ops::STACK, vec![self.clone(); count], Arg::None) }
+        if count == 1 {
+            self.clone()
+        } else {
+            UOp::new(Ops::STACK, vec![self.clone(); count], Arg::None)
+        }
     }
     pub fn group(srcs: Vec<UOp>) -> UOp {
         if srcs.len() == 1 {
@@ -1867,46 +2197,82 @@ impl UOp {
         self.alu_arg(Ops::LOAD, src, Arg::None)
     }
     pub fn end(&self, src: &[UOp]) -> UOp {
-        if src.is_empty() { self.clone() } else { self.alu_arg(Ops::END, src, Arg::None) }
+        if src.is_empty() {
+            self.clone()
+        } else {
+            self.alu_arg(Ops::END, src, Arg::None)
+        }
     }
     pub fn after(&self, src: &[UOp]) -> UOp {
-        if src.is_empty() { self.clone() } else { self.alu_arg(Ops::AFTER, src, Arg::None) }
+        if src.is_empty() {
+            self.clone()
+        } else {
+            self.alu_arg(Ops::AFTER, src, Arg::None)
+        }
     }
     pub fn barrier(&self, src: &[UOp]) -> UOp {
         self.alu_arg(Ops::BARRIER, src, Arg::None)
     }
     pub fn backedge(&self, l: &UOp, cond: &UOp) -> UOp {
-        UOp::new(Ops::BACKEDGE, vec![self.clone(), l.clone(), cond.clone()], Arg::None)
+        UOp::new(
+            Ops::BACKEDGE,
+            vec![self.clone(), l.clone(), cond.clone()],
+            Arg::None,
+        )
     }
     pub fn mselect(&self, arg: i128) -> UOp {
         UOp::new(Ops::MSELECT, vec![self.clone()], Arg::int(arg))
     }
     /// `UOp.range(end, axis_id, axis_type)`: the arg is `(axis_type, axis_id)`, a tuple id nested.
     pub fn range(end: Sint, axis_id: impl Into<Arg>, axis_type: AxisType, dtype: DType) -> UOp {
-        UOp::new(Ops::RANGE, vec![end.to_uop(dtype)], Arg::tuple([Arg::Axis(axis_type), axis_id.into()]))
+        UOp::new(
+            Ops::RANGE,
+            vec![end.to_uop(dtype)],
+            Arg::tuple([Arg::Axis(axis_type), axis_id.into()]),
+        )
     }
     pub fn special(end: Sint, name: &str) -> UOp {
-        UOp::new(Ops::SPECIAL, vec![end.to_uop(DType::WeakInt)], Arg::str(name))
+        UOp::new(
+            Ops::SPECIAL,
+            vec![end.to_uop(DType::WeakInt)],
+            Arg::str(name),
+        )
     }
-    pub fn wmma(a: &UOp, b: &UOp, acc: &UOp, dims: (i128, i128, i128), threads: i128, tc_upcast_axes: Arg) -> UOp {
+    pub fn wmma(
+        a: &UOp,
+        b: &UOp,
+        acc: &UOp,
+        dims: (i128, i128, i128),
+        threads: i128,
+        tc_upcast_axes: Arg,
+    ) -> UOp {
         let dims = Arg::tuple([Arg::int(dims.0), Arg::int(dims.1), Arg::int(dims.2)]);
         UOp::new(
             Ops::WMMA,
             vec![a.clone(), b.clone(), acc.clone()],
-            Arg::tuple([dims, Arg::DType(a.dtype()), Arg::int(threads), tc_upcast_axes]),
+            Arg::tuple([
+                dims,
+                Arg::DType(a.dtype()),
+                Arg::int(threads),
+                tc_upcast_axes,
+            ]),
         )
     }
     pub fn invalid() -> UOp {
         UOp::konst(Const::Invalid, None)
     }
     pub fn valid(&self, cond: &UOp) -> UOp {
-        cond.where_(self, &UOp::invalid())
+        cond.where_(self, UOp::invalid())
     }
     pub fn get_idx(&self) -> UOp {
         if self.op() == Ops::STACK {
             return UOp::stack(self.src().iter().map(UOp::get_idx).collect());
         }
-        if self.op() == Ops::WHERE && self.src()[2].is_invalid() { self.src()[1].clone() } else { self.clone() }
+        if self.op() == Ops::WHERE && self.src()[2].is_invalid() {
+            self.src()[1].clone()
+        } else {
+            self.clone()
+        }
     }
     pub fn get_valid(&self) -> UOp {
         if self.op() == Ops::STACK {
@@ -1933,12 +2299,17 @@ impl UOp {
     /// `_mop`: build a movement op with its argument as shape srcs.
     pub fn mop_(&self, op: Ops, arg: MArg) -> UOp {
         if matches!(op, Ops::SHRINK | Ops::PAD) && matches!(&arg, MArg::Pairs(p) if p.is_empty()) {
-            assert!(self.shape().is_empty(), "0 len arg only valid on zero length shape");
+            assert!(
+                self.shape().is_empty(),
+                "0 len arg only valid on zero length shape"
+            );
             return self.clone();
         }
         if op == Ops::PERMUTE
             && let MArg::Shape(s) = &arg
-            && s.iter().enumerate().all(|(i, x)| *x == Sint::Int(i as i128))
+            && s.iter()
+                .enumerate()
+                .all(|(i, x)| *x == Sint::Int(i as i128))
             && s.len() == self.ndim()
         {
             return self.clone();
@@ -1946,7 +2317,10 @@ impl UOp {
         let src_args: Vec<Vec<Sint>> = match (&arg, op) {
             (MArg::Shape(s), Ops::RESHAPE | Ops::EXPAND | Ops::PERMUTE) => vec![s.clone()],
             (MArg::Pairs(p), Ops::PAD | Ops::SHRINK) => {
-                vec![p.iter().map(|x| x.0.clone()).collect(), p.iter().map(|x| x.1.clone()).collect()]
+                vec![
+                    p.iter().map(|x| x.0.clone()).collect(),
+                    p.iter().map(|x| x.1.clone()).collect(),
+                ]
             }
             _ => panic!("{op} is not a MovementOp"),
         };
@@ -1958,7 +2332,11 @@ impl UOp {
         if op != Ops::PERMUTE && ret.shape() == self.shape() {
             let keep = match op {
                 Ops::RESHAPE | Ops::EXPAND => true,
-                _ => ret.marg().as_pairs().iter().all(|(o, _)| *o == Sint::Int(0)),
+                _ => ret
+                    .marg()
+                    .as_pairs()
+                    .iter()
+                    .all(|(o, _)| *o == Sint::Int(0)),
             };
             if keep {
                 return self.clone();
@@ -1976,7 +2354,8 @@ impl UOp {
         }
         if self.op() == Ops::SINK
             && self.src().iter().all(|s| {
-                s.op() == Ops::CONST || (s.op() == Ops::STACK && s.src().iter().all(|x| x.op() == Ops::CONST))
+                s.op() == Ops::CONST
+                    || (s.op() == Ops::STACK && s.src().iter().all(|x| x.op() == Ops::CONST))
             })
         {
             return self.clone();
@@ -1987,7 +2366,13 @@ impl UOp {
             return UOp(rc);
         }
         let _c = helpers::Context::new(&[(&helpers::TRACK_MATCH_STATS, helpers::CVal::Int(0))]);
-        let ret = super::pattern::graph_rewrite(self, &super::symbolic::symbolic(), None, false, Some("simplify"));
+        let ret = super::pattern::graph_rewrite(
+            self,
+            &super::symbolic::symbolic(),
+            None,
+            false,
+            Some("simplify"),
+        );
         let _ = self.0.c.simplified.set(Rc::downgrade(&ret.0));
         ret
     }
@@ -1997,10 +2382,18 @@ impl UOp {
         if ret.op() == Ops::CAST && ret.src()[0].op() == Ops::CONST {
             return Sint::Int(ret.dtype().konst(ret.src()[0].val()).as_int());
         }
-        if ret.op() == Ops::CONST { Sint::Int(ret.val().as_int()) } else { Sint::UOp(ret) }
+        if ret.op() == Ops::CONST {
+            Sint::Int(ret.val().as_int())
+        } else {
+            Sint::UOp(ret)
+        }
     }
     pub fn substitute(&self, dvars: &HashMap<UOp, UOp>, name: Option<&str>, walk: bool) -> UOp {
-        let dvars: HashMap<UOp, UOp> = dvars.iter().filter(|(k, v)| k != v).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let dvars: HashMap<UOp, UOp> = dvars
+            .iter()
+            .filter(|(k, v)| k != v)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         if dvars.is_empty() {
             return self.clone();
         }
@@ -2030,7 +2423,11 @@ impl UOp {
         match self.op() {
             Ops::CONST => {
                 let x = self.val().as_int();
-                if x.rem_euclid(v) == 0 { Some(self.const_like(Const::Int(floordiv(x, v)))) } else { None }
+                if x.rem_euclid(v) == 0 {
+                    Some(self.const_like(Const::Int(floordiv(x, v))))
+                } else {
+                    None
+                }
             }
             Ops::ADD => {
                 let d0 = self.src()[0].divides(v)?;
@@ -2072,7 +2469,9 @@ impl UOp {
         let simple = self.simplify();
         let (lo, hi) = simple.min_max();
         if !lo.py_eq(hi) {
-            panic!("ValueError: eval failed to be a single number, range is {lo} to {hi} in {simple:?}");
+            panic!(
+                "ValueError: eval failed to be a single number, range is {lo} to {hi} in {simple:?}"
+            );
         }
         lo
     }
@@ -2083,7 +2482,10 @@ impl UOp {
     }
     /// `int(uop)`
     pub fn eval_int(&self) -> i128 {
-        assert!(dtypes::WINTS.contains(&self.dtype()), "eval with wrong dtype {self:?}");
+        assert!(
+            dtypes::WINTS.contains(&self.dtype()),
+            "eval with wrong dtype {self:?}"
+        );
         self.eval_const().as_int()
     }
 
@@ -2109,7 +2511,11 @@ impl UOp {
                 stack.pop();
                 continue;
             }
-            let missing: Vec<UOp> = min_max_deps(&node).iter().filter(|s| s.0.c.min_max.get().is_none()).cloned().collect();
+            let missing: Vec<UOp> = min_max_deps(&node)
+                .iter()
+                .filter(|s| s.0.c.min_max.get().is_none())
+                .cloned()
+                .collect();
             if missing.is_empty() {
                 let v = compute_min_max(&node);
                 let _ = node.0.c.min_max.set(v);
@@ -2120,7 +2526,6 @@ impl UOp {
         }
         *self.0.c.min_max.get().unwrap()
     }
-
 }
 
 impl UOp {
@@ -2128,7 +2533,9 @@ impl UOp {
     pub fn const_like_dt(&self, b: Const, dtype: DType) -> UOp {
         let ret = UOp::konst(b, Some(dtype));
         match self.shape_opt() {
-            Some(s) if !s.is_empty() && ret.shape_opt().as_deref() != Some(&s[..]) => ret.expand_to(&s),
+            Some(s) if !s.is_empty() && ret.shape_opt().as_deref() != Some(&s[..]) => {
+                ret.expand_to(&s)
+            }
             _ => ret,
         }
     }
@@ -2139,7 +2546,11 @@ impl UOp {
         if self == o {
             return Equal;
         }
-        let c = self.op().value().cmp(&o.op().value()).then_with(|| self.arg().repr().cmp(&o.arg().repr()));
+        let c = self
+            .op()
+            .value()
+            .cmp(&o.op().value())
+            .then_with(|| self.arg().repr().cmp(&o.arg().repr()));
         let c = c.then_with(|| self.dtype().cmp(&o.dtype()));
         if c != Equal {
             return c;
@@ -2153,13 +2564,17 @@ impl UOp {
     }
     /// `_bool_slice`: the bool UOps in the backward slice.
     fn bool_slice_inner(&self) -> Rc<std::collections::HashSet<UOp>> {
-        recursive(self, |c| &c.bool_slice, |u| {
-            let mut set = std::collections::HashSet::new();
-            for s in u.src() {
-                set.extend(s.bool_slice().iter().cloned());
-            }
-            Rc::new(set)
-        })
+        recursive(
+            self,
+            |c| &c.bool_slice,
+            |u| {
+                let mut set = std::collections::HashSet::new();
+                for s in u.src() {
+                    set.extend(s.bool_slice().iter().cloned());
+                }
+                Rc::new(set)
+            },
+        )
     }
     /// `bool_slice`: the bool UOps in the backward slice with self.
     pub fn bool_slice(&self) -> Rc<std::collections::HashSet<UOp>> {
@@ -2174,8 +2589,13 @@ impl UOp {
     }
     /// `UOp.gcd(*uops)`: the common factor, the explicit coefficients stripped.
     pub fn gcd(uops: &[UOp]) -> UOp {
-        let (terms, mut factors): (Vec<UOp>, Vec<i128>) =
-            uops.iter().map(|u| { let (t, f) = u.pop_const(Ops::MUL); (t, f.as_int()) }).unzip();
+        let (terms, mut factors): (Vec<UOp>, Vec<i128>) = uops
+            .iter()
+            .map(|u| {
+                let (t, f) = u.pop_const(Ops::MUL);
+                (t, f.as_int())
+            })
+            .unzip();
         // a Counter intersection keeps the first counter's order
         let mut count: Vec<(UOp, usize)> = counter(&terms[0].split_uop(Ops::MUL));
         for t in &terms[1..] {
@@ -2183,7 +2603,11 @@ impl UOp {
             count = count
                 .into_iter()
                 .filter_map(|(e, n)| {
-                    let m = other.iter().find(|(x, _)| *x == e).map(|(_, m)| *m).unwrap_or(0);
+                    let m = other
+                        .iter()
+                        .find(|(x, _)| *x == e)
+                        .map(|(_, m)| *m)
+                        .unwrap_or(0);
                     let k = n.min(m);
                     (k > 0).then_some((e, k))
                 })
@@ -2216,7 +2640,10 @@ impl UOp {
         if self.op() == Ops::MUL {
             let ((fac, c), (div_fac, div_c)) = (self.pop_const(Ops::MUL), v.pop_const(Ops::MUL));
             let (c, div_c) = (c.as_int(), div_c.as_int());
-            let mut new_count: Vec<(UOp, i64)> = counter(&fac.split_uop(Ops::MUL)).into_iter().map(|(u, n)| (u, n as i64)).collect();
+            let mut new_count: Vec<(UOp, i64)> = counter(&fac.split_uop(Ops::MUL))
+                .into_iter()
+                .map(|(u, n)| (u, n as i64))
+                .collect();
             for d in div_fac.split_uop(Ops::MUL) {
                 match new_count.iter_mut().find(|(u, _)| *u == d) {
                     Some((_, n)) => *n -= 1,
@@ -2243,7 +2670,11 @@ impl UOp {
         let mut v = vec![self.clone()];
         v.extend_from_slice(srcs);
         let ret = UOp::new(Ops::INDEX, v, Arg::None);
-        if self.base().is_invalid() { UOp::invalid().expand(&ret.shape()) } else { ret }
+        if self.base().is_invalid() {
+            UOp::invalid().expand(&ret.shape())
+        } else {
+            ret
+        }
     }
     /// `shard_shape`: the shape of one shard.
     pub fn shard_shape(&self) -> Shape {
@@ -2260,8 +2691,16 @@ impl UOp {
         let size: i128 = to_max_shape(shape).into_iter().product();
         let mut p = ParamArg::new(slot, super::super::dtype::strong_dtype(dtype));
         p.addrspace = addrspace;
-        let ret = UOp::new(Ops::ALLOC, vec![shape_to_shape_arg(&[Sint::Int(size)])], p.into());
-        if shape.is_empty() { ret.reshape(&[]) } else { ret.view_as(shape) }
+        let ret = UOp::new(
+            Ops::ALLOC,
+            vec![shape_to_shape_arg(&[Sint::Int(size)])],
+            p.into(),
+        );
+        if shape.is_empty() {
+            ret.reshape(&[])
+        } else {
+            ret.view_as(shape)
+        }
     }
     /// `alloc_like(slot, addrspace)`
     pub fn alloc_like(&self, slot: i128, addrspace: AddrSpace) -> UOp {
@@ -2271,7 +2710,11 @@ impl UOp {
     /// `view_as(shape)`: flat storage viewed as `shape` (the sharded `axis` form is not ported yet).
     pub fn view_as(&self, shape: &[Sint]) -> UOp {
         let max_shape: Vec<Sint> = to_max_shape(shape).into_iter().map(Sint::Int).collect();
-        let mut ret = if shape.is_empty() { self.clone() } else { self.reshape(&max_shape) };
+        let mut ret = if shape.is_empty() {
+            self.clone()
+        } else {
+            self.reshape(&max_shape)
+        };
         if max_shape != shape {
             ret = ret.shrink_to(&shape.iter().cloned().map(Some).collect::<Vec<_>>());
         }
@@ -2303,12 +2746,19 @@ impl UOp {
     }
     /// `body`: the body of a CALL, the program, copy or function reference being called (its first src)
     pub fn body(&self) -> UOp {
-        assert!(self.op() == Ops::CALL, "RuntimeError: body requested, but {} is not a CALL", self.op());
+        assert!(
+            self.op() == Ops::CALL,
+            "RuntimeError: body requested, but {} is not a CALL",
+            self.op()
+        );
         self.src()[0].clone()
     }
     /// `is_inline_call`
     pub fn is_inline_call(&self) -> bool {
-        self.op() == Ops::CALL && self.src()[0].op() == Ops::SINK && self.src()[0].arg().is_none() && !self.arg().as_call().precompile
+        self.op() == Ops::CALL
+            && self.src()[0].op() == Ops::SINK
+            && self.src()[0].arg().is_none()
+            && !self.arg().as_call().precompile
     }
     /// `index(*srcs, arg=arg)`
     pub fn index_with(&self, srcs: &[UOp], arg: Arg) -> UOp {
@@ -2318,11 +2768,19 @@ impl UOp {
         let mut v = vec![self.clone()];
         v.extend_from_slice(srcs);
         let ret = UOp::new(Ops::INDEX, v, arg);
-        if self.base().is_invalid() { UOp::invalid().expand(&ret.shape()) } else { ret }
+        if self.base().is_invalid() {
+            UOp::invalid().expand(&ret.shape())
+        } else {
+            ret
+        }
     }
     /// `store(src, gate)`: a value broadcasts to its target.
     pub fn store(&self, src: &UOp, gate: Option<&UOp>) -> UOp {
-        let src = if src.shape_opt().is_some() { src.broadcast_to(&self.shape()) } else { src.clone() };
+        let src = if src.shape_opt().is_some() {
+            src.broadcast_to(&self.shape())
+        } else {
+            src.clone()
+        };
         let mut v = vec![self.clone(), src];
         v.extend(gate.cloned());
         UOp::new(Ops::STORE, v, Arg::None)
@@ -2361,14 +2819,22 @@ impl DTypeMixin for UOp {
     }
     /// `DTypeMixin.cast`: a CAST unless the dtype already matches.
     fn cast(&self, dtype: DType) -> UOp {
-        if UOp::dtype(self) == dtype { self.clone() } else { self.alu_arg(Ops::CAST, &[], Arg::DType(dtype)) }
+        if UOp::dtype(self) == dtype {
+            self.clone()
+        } else {
+            self.alu_arg(Ops::CAST, &[], Arg::DType(dtype))
+        }
     }
     fn bitcast(&self, dtype: DType) -> UOp {
         let dt = UOp::dtype(self);
         if dtypes::WEAKS.contains(&dt) || dtypes::WEAKS.contains(&dtype) {
             panic!("RuntimeError: bitcast requires concrete dtypes, got {dt} -> {dtype}");
         }
-        if dt == dtype { self.clone() } else { self.alu_arg(Ops::BITCAST, &[], Arg::DType(dtype)) }
+        if dt == dtype {
+            self.clone()
+        } else {
+            self.alu_arg(Ops::BITCAST, &[], Arg::DType(dtype))
+        }
     }
 }
 
@@ -2385,14 +2851,20 @@ impl ElementwiseMixin for UOp {
     }
     fn broadcasted(&self, y: Operand<UOp>, reverse: bool) -> (UOp, UOp) {
         let y = self.ufix(y);
-        let (x, y) = if reverse { (y, self.clone()) } else { (self.clone(), y) };
+        let (x, y) = if reverse {
+            (y, self.clone())
+        } else {
+            (self.clone(), y)
+        };
         broadcasted(&x, &y)
     }
     /// `UOp.const_like(b)`: a CONST at this dtype, expanded to this shape.
     fn const_like(&self, b: Const) -> UOp {
         let ret = UOp::konst(b, Some(UOp::dtype(self)));
         match self.shape_opt() {
-            Some(s) if !s.is_empty() && ret.shape_opt().as_deref() != Some(&s[..]) => ret.expand_to(&s),
+            Some(s) if !s.is_empty() && ret.shape_opt().as_deref() != Some(&s[..]) => {
+                ret.expand_to(&s)
+            }
             _ => ret,
         }
     }
@@ -2426,7 +2898,11 @@ pub fn promote(t: &UOp, out: DType) -> UOp {
     }
     if dtypes::WEAKS.contains(&t.dtype()) && t.base().op() == Ops::CONST {
         let dt = super::super::dtype::weak_dtype(out);
-        return if t.dtype() == dt { t.clone() } else { remint(t, dt) };
+        return if t.dtype() == dt {
+            t.clone()
+        } else {
+            remint(t, dt)
+        };
     }
     t.cast(out)
 }
@@ -2453,7 +2929,11 @@ pub fn shape_to_shape_arg(arg: &[Sint]) -> UOp {
             panic!("shape must be int, got {} in {arg:?}", x.dtype());
         }
     }
-    if src.len() == 1 { src[0].clone() } else { UOp::new(Ops::STACK, src, Arg::None) }
+    if src.len() == 1 {
+        src[0].clone()
+    } else {
+        UOp::new(Ops::STACK, src, Arg::None)
+    }
 }
 
 /// `identity_element(op, dt)`.
@@ -2476,10 +2956,16 @@ fn wrapped(dt: DType, lo: Const, hi: Const) -> (Const, Const) {
 }
 
 fn cmin(v: &[Const]) -> Const {
-    v.iter().copied().reduce(|a, b| if b.py_lt(a) { b } else { a }).unwrap()
+    v.iter()
+        .copied()
+        .reduce(|a, b| if b.py_lt(a) { b } else { a })
+        .unwrap()
 }
 fn cmax(v: &[Const]) -> Const {
-    v.iter().copied().reduce(|a, b| if a.py_lt(b) { b } else { a }).unwrap()
+    v.iter()
+        .copied()
+        .reduce(|a, b| if a.py_lt(b) { b } else { a })
+        .unwrap()
 }
 
 /// The srcs whose bounds `compute_min_max` reads for this node.
@@ -2504,7 +2990,12 @@ fn min_max_deps(u: &UOp) -> &[UOp] {
     if op == CONST || op == LOAD {
         return &[];
     }
-    if op == PAD || op == CAST || group::MOVEMENT.with(&[INDEX, STAGE, AFTER, DETACH, COPY, CONTIGUOUS_BACKWARD]).contains(op) {
+    if op == PAD
+        || op == CAST
+        || group::MOVEMENT
+            .with(&[INDEX, STAGE, AFTER, DETACH, COPY, CONTIGUOUS_BACKWARD])
+            .contains(op)
+    {
         return &src[..1];
     }
     &[]
@@ -2535,12 +3026,23 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
                 };
             }
             MUL => {
-                let vals = [s0_vmin.py_mul(s1_vmin), s0_vmin.py_mul(s1_vmax), s0_vmax.py_mul(s1_vmin), s0_vmax.py_mul(s1_vmax)];
+                let vals = [
+                    s0_vmin.py_mul(s1_vmin),
+                    s0_vmin.py_mul(s1_vmax),
+                    s0_vmax.py_mul(s1_vmin),
+                    s0_vmax.py_mul(s1_vmax),
+                ];
                 return wrapped(dt, cmin(&vals), cmax(&vals));
             }
             SHL if s1_vmin.strict_eq(s1_vmax) && all_int(&[s0_vmin, s0_vmax, s1_vmin]) => {
                 let sh = i(s1_vmin);
-                let shl = |x: i128| if sh >= 0 && sh < 127 { x.checked_shl(sh as u32).unwrap_or(i128::MAX) } else { x };
+                let shl = |x: i128| {
+                    if (0..127).contains(&sh) {
+                        x.checked_shl(sh as u32).unwrap_or(i128::MAX)
+                    } else {
+                        x
+                    }
+                };
                 return wrapped(dt, Int(shl(i(s0_vmin))), Int(shl(i(s0_vmax))));
             }
             SHR if s1_vmin.strict_eq(s1_vmax) && all_int(&[s0_vmin, s0_vmax, s1_vmin]) => {
@@ -2553,8 +3055,20 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
                     let c = i(c);
                     let (a, b) = (i(s0_vmin), i(s0_vmax));
                     return (
-                        Int(if a > 0 { 0 } else if 0 >= a && a > -c { a } else { -(c - 1) }),
-                        Int(if b < 0 { 0 } else if 0 <= b && b < c { b } else { c - 1 }),
+                        Int(if a > 0 {
+                            0
+                        } else if 0 >= a && a > -c {
+                            a
+                        } else {
+                            -(c - 1)
+                        }),
+                        Int(if b < 0 {
+                            0
+                        } else if 0 <= b && b < c {
+                            b
+                        } else {
+                            c - 1
+                        }),
                     );
                 }
                 if Int(0).py_lt(s1_vmin) {
@@ -2581,10 +3095,15 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
             TRUNCDIV => {
                 assert!(all_int(&[s0_vmin, s0_vmax, s1_vmin, s1_vmax]));
                 if i(s1_vmin) * i(s1_vmax) > 0 {
-                    let vals: Vec<Const> = [(s0_vmin, s1_vmin), (s0_vmin, s1_vmax), (s0_vmax, s1_vmin), (s0_vmax, s1_vmax)]
-                        .iter()
-                        .map(|(a, b)| Int(cdiv(i(*a), i(*b))))
-                        .collect();
+                    let vals: Vec<Const> = [
+                        (s0_vmin, s1_vmin),
+                        (s0_vmin, s1_vmax),
+                        (s0_vmax, s1_vmin),
+                        (s0_vmax, s1_vmax),
+                    ]
+                    .iter()
+                    .map(|(a, b)| Int(cdiv(i(*a), i(*b))))
+                    .collect();
                     return (cmin(&vals), cmax(&vals));
                 }
             }
@@ -2594,10 +3113,15 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
                     return (Int(0), Int(0));
                 }
                 if i(s1_vmin) * i(s1_vmax) > 0 {
-                    let vals: Vec<Const> = [(s0_vmin, s1_vmin), (s0_vmin, s1_vmax), (s0_vmax, s1_vmin), (s0_vmax, s1_vmax)]
-                        .iter()
-                        .map(|(a, b)| Int(floordiv(i(*a), i(*b))))
-                        .collect();
+                    let vals: Vec<Const> = [
+                        (s0_vmin, s1_vmin),
+                        (s0_vmin, s1_vmax),
+                        (s0_vmax, s1_vmin),
+                        (s0_vmax, s1_vmax),
+                    ]
+                    .iter()
+                    .map(|(a, b)| Int(floordiv(i(*a), i(*b))))
+                    .collect();
                     return (cmin(&vals), cmax(&vals));
                 }
             }
@@ -2639,7 +3163,11 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
         {
             return wrapped(dt, Int(!i(s0_vmax)), Int(!i(s0_vmin)));
         }
-        if matches!(op, OR | XOR) && dtypes::is_int(dt) && Int(0).py_le(s0_vmin) && Int(0).py_le(s1_vmin) {
+        if matches!(op, OR | XOR)
+            && dtypes::is_int(dt)
+            && Int(0).py_le(s0_vmin)
+            && Int(0).py_le(s1_vmin)
+        {
             let m = i(cmax(&[s0_vmax, s1_vmax]));
             return (Int(0), Int((1i128 << helpers::bit_length(m)) - 1));
         }
@@ -2648,11 +3176,17 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
         }
         let src_float = dtypes::is_float(src[0].dtype());
         if op == CMPLT {
-            return (Bool(s0_vmax.py_lt(s1_vmin) && !src_float), Bool(s0_vmin.py_lt(s1_vmax)));
+            return (
+                Bool(s0_vmax.py_lt(s1_vmin) && !src_float),
+                Bool(s0_vmin.py_lt(s1_vmax)),
+            );
         }
         if op == CMPEQ {
             let all_eq = s0_vmin.py_eq(s0_vmax) && s0_vmax.py_eq(s1_vmin) && s1_vmin.py_eq(s1_vmax);
-            return (Bool(all_eq && !src_float), Bool(!(s0_vmax.py_lt(s1_vmin) || s1_vmax.py_lt(s0_vmin))));
+            return (
+                Bool(all_eq && !src_float),
+                Bool(!(s0_vmax.py_lt(s1_vmin) || s1_vmax.py_lt(s0_vmin))),
+            );
         }
         if op == OR && dt == DType::Bool {
             return (py_or(s0_vmin, s1_vmin), py_or(s0_vmax, s1_vmax));
@@ -2663,9 +3197,15 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
     }
     if op == WHERE {
         if dtypes::is_int(dt) && src[0].op() == CMPLT && src[0].src() == &src[1..] {
-            return (cmin(&[src[1].vmin(), src[2].vmin()]), cmin(&[src[1].vmax(), src[2].vmax()]));
+            return (
+                cmin(&[src[1].vmin(), src[2].vmin()]),
+                cmin(&[src[1].vmax(), src[2].vmax()]),
+            );
         }
-        return (cmin(&[src[1].vmin(), src[2].vmin()]), cmax(&[src[1].vmax(), src[2].vmax()]));
+        return (
+            cmin(&[src[1].vmin(), src[2].vmin()]),
+            cmax(&[src[1].vmax(), src[2].vmax()]),
+        );
     }
     if op == Ops::BINARY {
         // tinygrad reads `self.arg.vmin_vmax` off the BINARY's bytes
@@ -2689,7 +3229,9 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
         && src.len() == 1
         && src[0].op() == INDEX
         && src[0].buf_uop().op() == Ops::BINARY
-        && src[0].src()[1..].iter().all(|c| c.get_valid() == UOp::konst(Bool(true), None))
+        && src[0].src()[1..]
+            .iter()
+            .all(|c| c.get_valid() == UOp::konst(Bool(true), None))
         && let Arg::Bytes(b) = src[0].buf_uop().arg()
     {
         let vals = unpack_scalars(b, dt);
@@ -2701,15 +3243,29 @@ fn compute_min_max(u: &UOp) -> (Const, Const) {
             return (v, v);
         }
     }
-    if op == PAD || (op == INDEX && !src[1..].iter().all(|c| c.get_valid() == UOp::konst(Bool(true), None))) {
-        return (cmin(&[src[0].vmin(), Int(0)]), cmax(&[src[0].vmax(), Int(0)]));
+    if op == PAD
+        || (op == INDEX
+            && !src[1..]
+                .iter()
+                .all(|c| c.get_valid() == UOp::konst(Bool(true), None)))
+    {
+        return (
+            cmin(&[src[0].vmin(), Int(0)]),
+            cmax(&[src[0].vmax(), Int(0)]),
+        );
     }
-    if group::MOVEMENT.with(&[INDEX, STAGE, AFTER, DETACH, COPY, CONTIGUOUS_BACKWARD]).contains(op) {
+    if group::MOVEMENT
+        .with(&[INDEX, STAGE, AFTER, DETACH, COPY, CONTIGUOUS_BACKWARD])
+        .contains(op)
+    {
         return src[0].min_max();
     }
     if op == CAST && dtypes::is_float(dt) {
         let (a, b) = src[0].min_max();
-        let (smin, smax) = (truncate(dt, Float(a.as_float())).as_float(), truncate(dt, Float(b.as_float())).as_float());
+        let (smin, smax) = (
+            truncate(dt, Float(a.as_float())).as_float(),
+            truncate(dt, Float(b.as_float())).as_float(),
+        );
         if !smin.is_nan() && !smax.is_nan() {
             return (Float(smin), Float(smax));
         }
@@ -2800,14 +3356,35 @@ impl ConstLike {
 
 /// `exec_alu(op, dtype, operands)`: tuples evaluate lane by lane.
 pub fn exec_alu_v(op: Ops, dtype: DType, operands: &[ConstLike]) -> ConstLike {
-    let count = operands.iter().filter_map(|x| if let ConstLike::T(t) = x { Some(t.len()) } else { None }).max();
+    let count = operands
+        .iter()
+        .filter_map(|x| {
+            if let ConstLike::T(t) = x {
+                Some(t.len())
+            } else {
+                None
+            }
+        })
+        .max();
     match count {
-        None => ConstLike::C(exec_alu(op, dtype, &operands.iter().map(ConstLike::scalar).collect::<Vec<_>>())),
+        None => ConstLike::C(exec_alu(
+            op,
+            dtype,
+            &operands.iter().map(ConstLike::scalar).collect::<Vec<_>>(),
+        )),
         Some(n) => ConstLike::T(
             (0..n)
                 .map(|i| {
-                    let lane: Vec<ConstLike> =
-                        operands.iter().map(|x| if let ConstLike::T(t) = x { t[i].clone() } else { x.clone() }).collect();
+                    let lane: Vec<ConstLike> = operands
+                        .iter()
+                        .map(|x| {
+                            if let ConstLike::T(t) = x {
+                                t[i].clone()
+                            } else {
+                                x.clone()
+                            }
+                        })
+                        .collect();
                     exec_alu_v(op, dtype, &lane)
                 })
                 .collect(),
@@ -2825,12 +3402,18 @@ fn py_cdiv(x: Const, y: Const) -> Const {
         return Const::Int(0);
     }
     let neg = x.py_mul(y).py_lt(Const::Int(0));
-    x.py_abs().py_floordiv(y.py_abs()).py_mul(Const::Int(if neg { -1 } else { 1 }))
+    x.py_abs()
+        .py_floordiv(y.py_abs())
+        .py_mul(Const::Int(if neg { -1 } else { 1 }))
 }
 
 /// helpers.floordiv: `x//y if y != 0 else 0`.
 fn py_floordiv0(x: Const, y: Const) -> Const {
-    if y.py_eq(Const::Int(0)) { Const::Int(0) } else { x.py_floordiv(y) }
+    if y.py_eq(Const::Int(0)) {
+        Const::Int(0)
+    } else {
+        x.py_floordiv(y)
+    }
 }
 
 pub fn exec_alu(op: Ops, dtype: DType, operands: &[Const]) -> Const {
@@ -2842,14 +3425,28 @@ pub fn exec_alu(op: Ops, dtype: DType, operands: &[Const]) -> Const {
     let wrap = dtypes::INTS.contains(&dtype);
     let f = |c: Const| c.as_float();
     let intlike = |c: Const| matches!(c, Int(_) | Bool(_));
-    let arith = |a: Const, b: Const, iop: fn(i128, i128) -> (i128, bool), sat: fn(i128, i128) -> i128, fop: fn(f64, f64) -> f64| {
+    let arith = |a: Const,
+                 b: Const,
+                 iop: fn(i128, i128) -> (i128, bool),
+                 sat: fn(i128, i128) -> i128,
+                 fop: fn(f64, f64) -> f64| {
         if intlike(a) && intlike(b) {
-            Int(if wrap { iop(a.as_int(), b.as_int()).0 } else { sat(a.as_int(), b.as_int()) })
+            Int(if wrap {
+                iop(a.as_int(), b.as_int()).0
+            } else {
+                sat(a.as_int(), b.as_int())
+            })
         } else {
             Float(fop(f(a), f(b)))
         }
     };
-    let ieee_eq = |a: Const, b: Const| if intlike(a) && intlike(b) { a.as_int() == b.as_int() } else { f(a) == f(b) };
+    let ieee_eq = |a: Const, b: Const| {
+        if intlike(a) && intlike(b) {
+            a.as_int() == b.as_int()
+        } else {
+            f(a) == f(b)
+        }
+    };
     let ret = match op {
         LOG2 => {
             let x = f(operands[0]);
@@ -2884,7 +3481,11 @@ pub fn exec_alu(op: Ops, dtype: DType, operands: &[Const]) -> Const {
         }
         RECIP => {
             let x = f(operands[0]);
-            Float(if x != 0.0 { 1.0 / x } else { f64::INFINITY.copysign(x) })
+            Float(if x != 0.0 {
+                1.0 / x
+            } else {
+                f64::INFINITY.copysign(x)
+            })
         }
         SIN => {
             let x = f(operands[0]);
@@ -2897,11 +3498,33 @@ pub fn exec_alu(op: Ops, dtype: DType, operands: &[Const]) -> Const {
         },
         NEG => match operands[0] {
             Float(x) => Float(-x),
-            x => Int(if wrap { x.as_int().wrapping_neg() } else { x.as_int().saturating_neg() }),
+            x => Int(if wrap {
+                x.as_int().wrapping_neg()
+            } else {
+                x.as_int().saturating_neg()
+            }),
         },
-        ADD => arith(operands[0], operands[1], i128::overflowing_add, i128::saturating_add, |a, b| a + b),
-        SUB => arith(operands[0], operands[1], i128::overflowing_sub, i128::saturating_sub, |a, b| a - b),
-        MUL => arith(operands[0], operands[1], i128::overflowing_mul, i128::saturating_mul, |a, b| a * b),
+        ADD => arith(
+            operands[0],
+            operands[1],
+            i128::overflowing_add,
+            i128::saturating_add,
+            |a, b| a + b,
+        ),
+        SUB => arith(
+            operands[0],
+            operands[1],
+            i128::overflowing_sub,
+            i128::saturating_sub,
+            |a, b| a - b,
+        ),
+        MUL => arith(
+            operands[0],
+            operands[1],
+            i128::overflowing_mul,
+            i128::saturating_mul,
+            |a, b| a * b,
+        ),
         CMPNE => Bool(!ieee_eq(operands[0], operands[1])),
         CMPEQ => Bool(ieee_eq(operands[0], operands[1])),
         CMPLT => Bool(operands[0].py_lt(operands[1])),
@@ -2920,7 +3543,11 @@ pub fn exec_alu(op: Ops, dtype: DType, operands: &[Const]) -> Const {
             if s < 0 {
                 panic!("ValueError: negative shift count");
             }
-            Int(if s < 127 { operands[0].as_int().wrapping_shl(s as u32) } else { 0 })
+            Int(if s < 127 {
+                operands[0].as_int().wrapping_shl(s as u32)
+            } else {
+                0
+            })
         }
         // max(a, b): b only if b > a
         MAX => {
@@ -2945,8 +3572,20 @@ pub fn exec_alu(op: Ops, dtype: DType, operands: &[Const]) -> Const {
         DIV => py_floordiv0(operands[0], operands[1]),
         MOD => operands[0].py_sub(py_floordiv0(operands[0], operands[1]).py_mul(operands[1])),
         MULACC => {
-            let m = arith(operands[0], operands[1], i128::overflowing_mul, i128::saturating_mul, |a, b| a * b);
-            arith(m, operands[2], i128::overflowing_add, i128::saturating_add, |a, b| a + b)
+            let m = arith(
+                operands[0],
+                operands[1],
+                i128::overflowing_mul,
+                i128::saturating_mul,
+                |a, b| a * b,
+            );
+            arith(
+                m,
+                operands[2],
+                i128::overflowing_add,
+                i128::saturating_add,
+                |a, b| a + b,
+            )
         }
         WHERE => {
             if operands[0].truthy() {
@@ -2971,7 +3610,11 @@ fn safe_pow(x: Const, y: Const, wrap: bool) -> Const {
     if intlike(x) && intlike(y) {
         let (a, b) = (x.as_int(), y.as_int());
         if b < 0 {
-            return Int(if a.abs() == 1 { if b.rem_euclid(2) == 1 { a } else { 1 } } else { 0 });
+            return Int(if a.abs() == 1 {
+                if b.rem_euclid(2) == 1 { a } else { 1 }
+            } else {
+                0
+            });
         }
         // square and multiply: exact while it fits, the low bits when the dtype truncates
         let (mut acc, mut base, mut e, mut overflow) = (1i128, a, b, false);
@@ -2989,7 +3632,11 @@ fn safe_pow(x: Const, y: Const, wrap: bool) -> Const {
             }
         }
         if overflow && !wrap {
-            return Int(if (a < 0) && (b % 2 == 1) { i128::MIN } else { i128::MAX });
+            return Int(if (a < 0) && (b % 2 == 1) {
+                i128::MIN
+            } else {
+                i128::MAX
+            });
         }
         return Int(acc);
     }
@@ -3007,17 +3654,21 @@ fn safe_pow(x: Const, y: Const, wrap: bool) -> Const {
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
-        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
-        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut h: [u32; 8] =
-        [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
     let mut msg = data.to_vec();
     let bitlen = (data.len() as u64).wrapping_mul(8);
     msg.push(0x80);
@@ -3025,7 +3676,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         msg.push(0);
     }
     msg.extend_from_slice(&bitlen.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(chunk[4 * i..4 * i + 4].try_into().unwrap());
@@ -3033,17 +3684,33 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
         }
         let mut v = h;
         for i in 0..64 {
             let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
             let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
             let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
             let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
             let t2 = s0.wrapping_add(maj);
-            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+            v = [
+                t1.wrapping_add(t2),
+                v[0],
+                v[1],
+                v[2],
+                v[3].wrapping_add(t1),
+                v[4],
+                v[5],
+                v[6],
+            ];
         }
         for i in 0..8 {
             h[i] = h[i].wrapping_add(v[i]);
@@ -3112,9 +3779,18 @@ mod tests {
         let e = r.add(1);
         assert_eq!(e.ranges(), vec![r.clone()]);
         assert_eq!(sha256(b"abc")[..4], [0xba, 0x78, 0x16, 0xbf]);
-        assert_eq!(exec_alu(Ops::DIV, DType::I32, &[Const::Int(-7), Const::Int(2)]), Const::Int(-4));
-        assert_eq!(exec_alu(Ops::TRUNCDIV, DType::I32, &[Const::Int(-7), Const::Int(2)]), Const::Int(-3));
-        assert_eq!(exec_alu(Ops::ADD, DType::U8, &[Const::Int(250), Const::Int(10)]), Const::Int(4));
+        assert_eq!(
+            exec_alu(Ops::DIV, DType::I32, &[Const::Int(-7), Const::Int(2)]),
+            Const::Int(-4)
+        );
+        assert_eq!(
+            exec_alu(Ops::TRUNCDIV, DType::I32, &[Const::Int(-7), Const::Int(2)]),
+            Const::Int(-3)
+        );
+        assert_eq!(
+            exec_alu(Ops::ADD, DType::U8, &[Const::Int(250), Const::Int(10)]),
+            Const::Int(4)
+        );
     }
 }
 

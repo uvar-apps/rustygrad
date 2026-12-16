@@ -22,25 +22,54 @@ pub struct TensorCore {
 }
 
 fn bit(c: &str) -> usize {
-    c[1..].parse().expect("a tile bit is a letter and its index")
+    c[1..]
+        .parse()
+        .expect("a tile bit is a letter and its index")
 }
 
 fn frag(lane: &[&str], elem: &[&str]) -> Frag {
-    (lane.iter().map(|s| s.to_string()).collect(), elem.iter().map(|s| s.to_string()).collect())
+    (
+        lane.iter().map(|s| s.to_string()).collect(),
+        elem.iter().map(|s| s.to_string()).collect(),
+    )
 }
 
 impl TensorCore {
-    pub fn new(dtype_in: DType, dtype_out: DType, frag_a: Frag, frag_b: Frag, frag_c: Frag) -> TensorCore {
-        let tc = TensorCore { dtype_in, dtype_out, frag_a, frag_b, frag_c };
+    pub fn new(
+        dtype_in: DType,
+        dtype_out: DType,
+        frag_a: Frag,
+        frag_b: Frag,
+        frag_c: Frag,
+    ) -> TensorCore {
+        let tc = TensorCore {
+            dtype_in,
+            dtype_out,
+            frag_a,
+            frag_b,
+            frag_c,
+        };
         tc.post_init();
         tc
     }
     /// tile bit of each tc axis in creation order, n then m then the k unrolls. split j of a dim is bit j
     pub fn axis_coords(&self) -> Vec<String> {
-        let used: Vec<&String> = self.frag_a.0.iter().chain(&self.frag_a.1).chain(&self.frag_c.0).chain(&self.frag_c.1).collect();
+        let used: Vec<&String> = self
+            .frag_a
+            .0
+            .iter()
+            .chain(&self.frag_a.1)
+            .chain(&self.frag_c.0)
+            .chain(&self.frag_c.1)
+            .collect();
         let mut out = vec![];
         for d in ['n', 'm', 'k'] {
-            let top = used.iter().filter(|c| c.starts_with(d)).map(|c| bit(c) as i64).max().unwrap_or(-1);
+            let top = used
+                .iter()
+                .filter(|c| c.starts_with(d))
+                .map(|c| bit(c) as i64)
+                .max()
+                .unwrap_or(-1);
             out.extend((0..=top).map(|i| format!("{d}{i}")));
         }
         out
@@ -51,7 +80,12 @@ impl TensorCore {
         [&self.frag_a, &self.frag_b]
             .iter()
             .map(|f| {
-                let ys: Vec<&String> = self.frag_c.0.iter().chain(base[..f.1.len()].iter().rev()).collect();
+                let ys: Vec<&String> = self
+                    .frag_c
+                    .0
+                    .iter()
+                    .chain(base[..f.1.len()].iter().rev())
+                    .collect();
                 // a dict: a later slot of the same axis wins
                 let mut d: Vec<(String, String)> = vec![];
                 for (y, c) in ys.into_iter().zip(f.0.iter().chain(&f.1)) {
@@ -76,7 +110,11 @@ impl TensorCore {
     }
     /// element slots, most significant bit first: upcast then reduce
     pub fn base_upcast_axes(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.axis_coords().into_iter().filter(|c| c.starts_with('k')).collect();
+        let mut v: Vec<String> = self
+            .axis_coords()
+            .into_iter()
+            .filter(|c| c.starts_with('k'))
+            .collect();
         v.extend(self.frag_c.1.iter().cloned());
         v.reverse();
         v
@@ -84,10 +122,18 @@ impl TensorCore {
     /// each own bit appears once, only lane bits may be foreign and k never is
     fn post_init(&self) {
         let coords = self.axis_coords();
-        for (f, dims) in [(&self.frag_a, "mk"), (&self.frag_b, "kn"), (&self.frag_c, "mn")] {
+        for (f, dims) in [
+            (&self.frag_a, "mk"),
+            (&self.frag_b, "kn"),
+            (&self.frag_c, "mn"),
+        ] {
             let in_dims = |c: &String, ds: &str| ds.contains(c.chars().next().unwrap());
             let own: Vec<&String> = coords.iter().filter(|c| in_dims(c, dims)).collect();
-            assert_eq!(f.0.len(), self.frag_c.0.len(), "fragment {f:?} has the wrong lane count");
+            assert_eq!(
+                f.0.len(),
+                self.frag_c.0.len(),
+                "fragment {f:?} has the wrong lane count"
+            );
             let all: Vec<&String> = f.0.iter().chain(&f.1).collect();
             let distinct = all.iter().enumerate().all(|(i, c)| !all[..i].contains(c));
             let mn: Vec<&String> = coords.iter().filter(|c| in_dims(c, "mn")).collect();
@@ -100,8 +146,18 @@ impl TensorCore {
             );
         }
         // A and B must relabel k identically
-        let ks = |f: &Frag| f.1.iter().chain(&f.0).filter(|c| c.starts_with('k')).cloned().collect::<Vec<_>>();
-        assert_eq!(ks(&self.frag_a), ks(&self.frag_b), "A and B must relabel k identically");
+        let ks = |f: &Frag| {
+            f.1.iter()
+                .chain(&f.0)
+                .filter(|c| c.starts_with('k'))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ks(&self.frag_a),
+            ks(&self.frag_b),
+            "A and B must relabel k identically"
+        );
     }
 }
 
@@ -125,18 +181,26 @@ pub fn amd_rdna3() -> Vec<TensorCore> {
 
 /// `amd_rdna4` (16,16,16)
 pub fn amd_rdna4() -> Vec<TensorCore> {
-    [(F16, F32), (F16, F16), (BF16, F32), (BF16, BF16), (Fp8E4M3, F32), (Fp8E5M2, F32), (I8, I32)]
-        .into_iter()
-        .map(|(di, d_o)| {
-            TensorCore::new(
-                di,
-                d_o,
-                frag(&["m0", "m1", "m2", "m3", "k2"], &["k0", "k1", "k3"]),
-                frag(&["n0", "n1", "n2", "n3", "k2"], &["k0", "k1", "k3"]),
-                frag(&["n0", "n1", "n2", "n3", "m3"], &["m0", "m1", "m2"]),
-            )
-        })
-        .collect()
+    [
+        (F16, F32),
+        (F16, F16),
+        (BF16, F32),
+        (BF16, BF16),
+        (Fp8E4M3, F32),
+        (Fp8E5M2, F32),
+        (I8, I32),
+    ]
+    .into_iter()
+    .map(|(di, d_o)| {
+        TensorCore::new(
+            di,
+            d_o,
+            frag(&["m0", "m1", "m2", "m3", "k2"], &["k0", "k1", "k3"]),
+            frag(&["n0", "n1", "n2", "n3", "k2"], &["k0", "k1", "k3"]),
+            frag(&["n0", "n1", "n2", "n3", "m3"], &["m0", "m1", "m2"]),
+        )
+    })
+    .collect()
 }
 
 /// `mfma(K, di, do)`: 16x16xK (CDNA4 ISA 7.1.4.1). A[i,k] is item k%K_L of lane i + 16*(k//K_L),
@@ -145,8 +209,14 @@ pub fn mfma(k_size: i128, di: DType, d_o: DType) -> TensorCore {
     let k: Vec<String> = (0..k_size.ilog2()).map(|i| format!("k{i}")).collect();
     let kl = ((k_size.min(64) / 4).ilog2()) as usize;
     let lane: Vec<&str> = k[kl..kl + 2].iter().map(String::as_str).collect();
-    let elem: Vec<&str> = k[..kl].iter().chain(&k[kl + 2..]).map(String::as_str).collect();
-    let with = |head: &[&'static str]| -> Vec<&str> { head.iter().copied().chain(lane.iter().copied()).collect() };
+    let elem: Vec<&str> = k[..kl]
+        .iter()
+        .chain(&k[kl + 2..])
+        .map(String::as_str)
+        .collect();
+    let with = |head: &[&'static str]| -> Vec<&str> {
+        head.iter().copied().chain(lane.iter().copied()).collect()
+    };
     TensorCore::new(
         di,
         d_o,
@@ -163,7 +233,12 @@ pub fn get_amd(arch: &str) -> Vec<TensorCore> {
         // amd_cdna3 = amd_cdna3_161632 + amd_cdna_161616
         "gfx942" => [m(32, &[Fp8E5M2Fnuz, Fp8E4M3Fnuz]), m(16, &[F16, BF16])].concat(),
         // amd_cdna4 = amd_cdna_1616128 + amd_cdna_161632 + amd_cdna_161616
-        "gfx950" => [m(128, &[Fp8E5M2, Fp8E4M3]), m(32, &[Fp8E5M2, Fp8E4M3, F16, BF16]), m(16, &[F16, BF16])].concat(),
+        "gfx950" => [
+            m(128, &[Fp8E5M2, Fp8E4M3]),
+            m(32, &[Fp8E5M2, Fp8E4M3, F16, BF16]),
+            m(16, &[F16, BF16]),
+        ]
+        .concat(),
         "gfx1200" | "gfx1201" => amd_rdna4(),
         _ => amd_rdna3(),
     }
@@ -178,11 +253,22 @@ mod tests {
         let tc = &amd_rdna3()[0];
         assert_eq!(tc.dims(), (16, 16, 16));
         assert_eq!(tc.threads(), 32);
-        assert_eq!(tc.axis_coords(), ["n0", "n1", "n2", "n3", "m0", "m1", "m2", "m3", "k0", "k1", "k2", "k3"]);
-        assert_eq!(tc.base_upcast_axes(), ["m3", "m2", "m1", "k3", "k2", "k1", "k0"]);
+        assert_eq!(
+            tc.axis_coords(),
+            [
+                "n0", "n1", "n2", "n3", "m0", "m1", "m2", "m3", "k0", "k1", "k2", "k3"
+            ]
+        );
+        assert_eq!(
+            tc.base_upcast_axes(),
+            ["m3", "m2", "m1", "k3", "k2", "k1", "k0"]
+        );
         for arch in ["gfx942", "gfx950", "gfx1201"] {
             for tc in get_amd(arch) {
-                assert_eq!(tc.threads(), if arch.starts_with("gfx12") { 32 } else { 64 });
+                assert_eq!(
+                    tc.threads(),
+                    if arch.starts_with("gfx12") { 32 } else { 64 }
+                );
             }
         }
     }

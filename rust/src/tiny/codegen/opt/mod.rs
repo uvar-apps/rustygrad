@@ -41,7 +41,14 @@ pub struct Opt {
 
 impl ArgObj for Opt {
     fn repr(&self) -> String {
-        format!("Opt(op=OptOps.{:?}, axis={}, arg={})", self.op, self.axis.map(|a| a.to_string()).unwrap_or_else(|| "None".into()), self.arg.repr())
+        format!(
+            "Opt(op=OptOps.{:?}, axis={}, arg={})",
+            self.op,
+            self.axis
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| "None".into()),
+            self.arg.repr()
+        )
     }
     fn eq_obj(&self, o: &dyn ArgObj) -> bool {
         o.as_any().downcast_ref::<Opt>().is_some_and(|o| o == self)
