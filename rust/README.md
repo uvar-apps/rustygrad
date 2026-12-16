@@ -158,6 +158,27 @@ fn classify(path: &str, images: Tensor) -> Result<StateDict> {
 
 The [live ONNX tests](tests/onnx.rs) generate local fixtures and use Python ONNX Runtime as an independent reference. The Rust runner itself uses neither Python nor ONNX Runtime.
 
+## Port tinygrad's own stack
+
+The [tiny](src/tiny/mod.rs) module ports tinygrad at commit `cdabdcba` file by file, keeping tinygrad's names and order of operations, so that ugollm-rs can build on rustygrad as ugollm builds on tinygrad. Nothing outside `tiny` uses it yet. The rest of the crate is unchanged.
+
+- **Ported:** UOps, the pattern matcher and symbolic simplification; code generation with the optimizer and BEAM's cache; the C-style (Clang, HIP) and CPU LLVM renderers; the Clang, LLVM and comgr compilers; the ELF loader; and the CPU device.
+- **Features:** the code-generation half builds without features. The compilers, ELF loader and CPU device need `rocm` or `clang`.
+- **Not yet ported:** the AMD LLVM renderer, the AMD device, the scheduler and the Tensor frontend.
+- **Order:** the CPU and AMD backends come first, with every layer they use. The other backends follow: NVIDIA, CUDA, PTX, Metal, Qualcomm, DSP, WebGPU, OpenCL, NIR, x86 and the Python emulator.
+
+Its unit tests run with the others. Its oracle tests compare it with tinygrad and are ignored by default. Each one reads a dump written by the pinned tinygrad, named by an environment variable: `UOP_ORACLE`, `UPAT_ORACLE`, `SYM_ORACLE`, `ALU_ORACLE`, `STAGE_ORACLE`, `CENSUS_ORACLE`, `COMPILE_ORACLE`, `ELF_ORACLE` or `EXEC_ORACLE`. The scripts that write the dumps run under Python outside this repository.
+
+An oracle test whose variable is unset prints `skipped:` and passes, so the `--include-ignored` commands below run them without the dumps.
+
+On gfx1151, with the dumps of four ugollm runs:
+
+- every code-generation stage of 4,228 HIP and 295 CPU kernels matches tinygrad's;
+- 3,781 compiled objects are byte-identical and load identically;
+- 180 CPU programs leave their buffers as tinygrad's do.
+
+No GPU kernel has run through `tiny` yet.
+
 ## Verify
 
 The default commands run Rust tests without a GPU. Activate a Python environment with tinygrad's dependencies, PyTorch, `onnx` and `onnxruntime` before running the live comparisons. The all-features command also requires CUDA, ROCm, OpenCL and Vulkan, FFmpeg with libx265 and the development tools listed above.
