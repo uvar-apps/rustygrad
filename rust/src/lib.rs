@@ -51,6 +51,7 @@ pub use symbolic::{Bindings, Bound, Dim, InputSpec, SymbolicJit, Variable};
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 pub use symbolic::{DynamicJit, SymbolicTensor};
 mod tensor;
+pub mod tiny;
 mod training;
 #[cfg(feature = "webgpu")]
 pub mod webgpu;

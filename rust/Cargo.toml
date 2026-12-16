@@ -22,10 +22,10 @@ targets = ["x86_64-unknown-linux-gnu"]
 [features]
 serve = ["dep:serde", "serde_json/preserve_order", "dep:axum", "dep:chrono", "dep:minijinja", "dep:minijinja-contrib", "dep:tokio", "dep:tokio-stream"]
 cuda = ["dep:cudarc"]
-rocm = ["dep:libloading"]
+rocm = ["dep:libloading", "dep:libc"]
 opencl = ["dep:opencl3"]
 hevc = ["dep:ffmpeg-next"]
-clang = ["dep:libloading", "dep:rayon"]
+clang = ["dep:libloading", "dep:rayon", "dep:libc"]
 webgpu = ["dep:wgpu", "dep:pollster"]
 
 [dependencies]
@@ -43,6 +43,7 @@ ffmpeg-next = { version = "9.1.0", default-features = false, features = ["format
 flate2 = "1.1.11"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 keccak = "0.2.3"
+libc = { version = "0.2", optional = true }
 libloading = { version = "0.8", optional = true }
 ndarray = "0.17.2"
 ndarray-npy = { version = "0.11.0", default-features = false }
